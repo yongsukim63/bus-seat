@@ -450,21 +450,29 @@ let currentTrip = null;
 let me = null;          // 로그인한 회원
 let isTripLeader = false; // 내가 이 산행의 대장인지 (대장은 항상 명단 1번)
 let canManage = false;  // 이 산행의 탑승자 추가·삭제·초기화 권한 (서버에서도 검사)
+let seatsRev = null;    // 마지막으로 받은 명단의 상태값 (서버가 저장 충돌을 가려내는 데 사용)
 let lastSave = 0; // 저장 후 폴링 덮어쓰기 방지
 
-// 서버(app.py) API 주소. kind: 'meta' | 'seats'
+// 서버(app.py) API 주소. kind: 'meta' | 'seats' | 'my-seat'
 function apiUrl(kind, trip) {
   return `/api/${kind}?trip=${encodeURIComponent(trip)}`;
 }
 
-async function saveDB() {
-  if(!currentTrip) return;
+// 앞선 저장이 끝난 뒤 다음 저장을 보낸다 (자기 저장끼리 충돌하지 않도록)
+let saveQueue = Promise.resolve();
+function saveDB() {
   lastSave = Date.now();
+  saveQueue = saveQueue.then(sendNames);
+  return saveQueue;
+}
+
+async function sendNames() {
+  if(!currentTrip) return;
   try {
     const res = await fetch(apiUrl('seats', currentTrip), {
       method: 'PUT',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({ names })
+      body: JSON.stringify({ names, rev: seatsRev })
     });
     if(res.status===401){ location.reload(); return; }
     if(res.status===409){
@@ -476,6 +484,7 @@ async function saveDB() {
       return;
     }
     if(!res.ok) throw new Error('HTTP '+res.status);
+    seatsRev = res.headers.get('X-Seats-Rev');
   } catch(e) { console.error('저장 실패', e); showToast('저장하지 못했습니다. 연결을 확인해 주세요.'); }
 }
 
@@ -485,7 +494,7 @@ async function loadDB() {
     const res = await fetch(apiUrl('seats', currentTrip));
     if(!res.ok) return;
     const d = await res.json();
-    if(d && Array.isArray(d.names)){ names=d.names; seatMap=d.seatMap||{}; }
+    if(d && Array.isArray(d.names)){ names=d.names; seatMap=d.seatMap||{}; seatsRev=d.rev; }
   } catch(e) { console.error('로드 실패', e); }
 }
 
@@ -504,7 +513,7 @@ function startPolling() {
       // 응답을 기다리는 동안 선택이나 저장이 시작됐으면 오래된 응답을 버린다
       if(pollBlocked()) return;
       if(d && Array.isArray(d.names)){
-        names=d.names; seatMap=d.seatMap||{};
+        names=d.names; seatMap=d.seatMap||{}; seatsRev=d.rev;
         if(activeIdx!==null) pendingSeat=names[activeIdx].seatNum||null;
         renderBus(); renderNames(); updateInfo();
       }
@@ -577,7 +586,34 @@ function allConfirmed() {
   return names.length > 0 && names.every(n => n.confirmed);
 }
 
+// 명단에서 로그인한 회원 본인의 위치 (없으면 -1)
+function myIndex() {
+  return me ? names.findIndex(n => n.name.split('/')[0].trim() === me.nickname) : -1;
+}
+
+// 회원이 빈 좌석을 누르면 본인 좌석으로 지정·변경. 명단에 없으면 추가된다
+async function chooseMySeat(seatNum) {
+  const i = myIndex(), body = {seatNum};
+  if(i < 0) {
+    const stop = prompt(`${seatNum}번 좌석으로 등록합니다. 탑승지를 입력하세요. (없으면 비워 두세요)`);
+    if(stop === null) return;
+    body.stop = stop.replace(/\//g,' ').trim().slice(0,20);
+  } else {
+    const now = names[i].seatNum;
+    if(!confirm(now ? `내 좌석을 ${now}번에서 ${seatNum}번으로 바꿀까요?` : `${seatNum}번을 내 좌석으로 지정할까요?`)) return;
+  }
+  try {
+    const res = await sendJson('PUT', apiUrl('my-seat', currentTrip), body);
+    if(res.status===401){ location.reload(); return; }
+    if(res.status===409) showToast('방금 다른 분이 지정한 좌석입니다. 다른 좌석을 골라 주세요.');
+    else if(!res.ok) throw new Error('HTTP '+res.status);
+    else showToast(`${seatNum}번 좌석으로 지정했습니다.`);
+  } catch(e) { console.error('저장 실패', e); showToast('저장하지 못했습니다. 연결을 확인해 주세요.'); return; }
+  await loadDB(); renderNames(); renderBus(); updateInfo();
+}
+
 function selectPerson(i) {
+  if(!canManage && i === myIndex()) { showToast('바꾸려면 원하는 빈 좌석을 누르세요.'); return; }
   if(allConfirmed() || canManage) {
     // 전원 완료 모드 또는 산행대장·관리자: 순서와 관계없이 선택 가능
     if(activeIdx === i) {
@@ -666,6 +702,11 @@ function updateInfo(msg) {
   if(activeIdx!==null) {
     info.textContent=names[activeIdx].name+' 님 좌석 선택 중...'; return;
   }
+  if(currentTrip && !canManage) {
+    const mine=names[myIndex()];
+    info.textContent=mine&&mine.seatNum ? `내 좌석: ${mine.seatNum}번. 바꾸려면 다른 빈 좌석을 누르세요.` : '앉을 빈 좌석을 누르면 내 좌석으로 지정됩니다.';
+    return;
+  }
   if(confirmed===total) { info.textContent='모든 탑승자('+total+'명) 배치 완료! 🎉'; return; }
   info.textContent='이름 터치 후 좌석 선택 ('+confirmed+'/'+total+' 완료)';
 }
@@ -682,7 +723,7 @@ function renderNames() {
     if(i===activeIdx) cls+=' active';
     else if(n.confirmed) cls+=' assigned';
     div.className=cls;
-    const isLocked=!canManage&&!allConfirmed()&&!n.confirmed&&i!==activeIdx&&nextIdx!==-1&&i>nextIdx;
+    const isLocked=!canManage&&!allConfirmed()&&!n.confirmed&&i!==activeIdx&&nextIdx!==-1&&i>nextIdx&&i!==myIndex();
     if(isLocked) div.style.opacity='0.4';
 
     const badge=document.createElement('span');
@@ -808,6 +849,7 @@ function renderBus() {
     g.addEventListener('click',()=>{
       if(activeIdx!==null) selectSeat(seat.num);
       else if(hasOwner) selectPerson(ownerIdx);
+      else if(!canManage) chooseMySeat(seat.num);
     });
     svg.appendChild(g);
   });

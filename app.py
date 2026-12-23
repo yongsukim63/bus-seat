@@ -1,4 +1,6 @@
 """버스 좌석 배치 서버: 웹페이지를 제공하고 회원과 좌석 데이터를 SQL DB에 저장한다."""
+import hashlib
+import json
 import os
 import re
 import secrets
@@ -24,6 +26,7 @@ MAX_PASSENGERS = 200
 MAX_TITLE = 100
 MAX_NAME = 50
 MAX_NICKNAME = 20
+MAX_STOP = 20
 MIN_PASSWORD, MAX_PASSWORD = 8, 128
 LOGIN_LIMIT, LOGIN_WINDOW = 5, 300  # 300초 안에 5번 틀리면 로그인을 막는다
 ADMIN, LEADER, MEMBER = "admin", "leader", "member"  # 관리자, 산행대장, 일반회원
@@ -326,15 +329,28 @@ def create_meta():
         return meta_json(session, trip)
 
 
+seat_lock = threading.Lock()  # 명단 확인과 저장 사이에 다른 요청이 끼어들지 못하게 한다
+
+
+def seats_rev(rows):
+    """명단의 현재 상태를 나타내는 값. 오래된 화면에서 온 저장을 가려내는 데 쓴다."""
+    state = [[p.name, p.seat_num, p.confirmed] for p in rows]
+    return hashlib.sha256(json.dumps(state).encode()).hexdigest()[:16]
+
+
+def trip_passengers(session, trip):
+    return session.scalars(
+        select(Passenger).where(Passenger.trip_id == trip.id).order_by(Passenger.position)
+    ).all()
+
+
 @app.get("/api/seats")
 def get_seats():
     with Session(engine) as session:
         trip = find_trip(session, trip_title())
         if trip is None:
             return jsonify(None)
-        rows = session.scalars(
-            select(Passenger).where(Passenger.trip_id == trip.id).order_by(Passenger.position)
-        ).all()
+        rows = trip_passengers(session, trip)
         names = [{"name": p.name, "seatNum": p.seat_num, "confirmed": p.confirmed} for p in rows]
         nicknames = [nickname_of(p.name) for p in rows]
         if can_manage(trip):
@@ -350,6 +366,7 @@ def get_seats():
                     item["phone"] = g.member.phone
         return jsonify({
             "names": names,
+            "rev": seats_rev(rows),
             "seatMap": {str(p.seat_num): i for i, p in enumerate(rows) if p.seat_num is not None},
         })
 
@@ -358,7 +375,8 @@ def get_seats():
 def put_seats():
     """탑승자 명단 전체를 교체한다. 좌석표(seatMap)는 명단에서 계산하므로 저장하지 않는다."""
     title = trip_title()
-    names = json_object().get("names")
+    data = json_object()
+    names = data.get("names")
     if not isinstance(names, list) or len(names) > MAX_PASSENGERS:
         abort(400)
     passengers, used = [], set()
@@ -376,24 +394,58 @@ def put_seats():
             "seat_num": seat,
             "confirmed": item.get("confirmed") is True,
         })
-    with Session(engine) as session, session.begin():
+    with seat_lock, Session(engine) as session, session.begin():
         trip = find_trip(session, title, lock=True)
         if trip is None:
             abort(404)
         if used and max(used) > trip.seat_count:
             abort(400)
+        rows = trip_passengers(session, trip)
+        if data.get("rev") != seats_rev(rows):  # 화면을 연 뒤 다른 사람이 명단을 바꿈
+            abort(409)
         # 산행대장은 항상 1번 탑승자다
         if not passengers or nickname_of(passengers[0]["name"]) != nickname_of(trip.leader):
             abort(409)
         if not can_manage(trip):
             # 탑승자 명단은 바꿀 수 없고 좌석만 지정할 수 있다
-            current = session.scalars(
-                select(Passenger.name).where(Passenger.trip_id == trip.id).order_by(Passenger.position)
-            ).all()
-            if [p["name"] for p in passengers] != current:
+            if [p["name"] for p in passengers] != [p.name for p in rows]:
                 abort(409)
         session.execute(delete(Passenger).where(Passenger.trip_id == trip.id))
-        session.add_all(Passenger(trip_id=trip.id, **p) for p in passengers)
+        saved = [Passenger(trip_id=trip.id, **p) for p in passengers]
+        rev = seats_rev(saved)
+        session.add_all(saved)
+    return "", 204, {"X-Seats-Rev": rev}
+
+
+@app.put("/api/my-seat")
+def put_my_seat():
+    """로그인한 회원 본인의 좌석을 지정하거나 바꾼다. 명단에 없으면 맨 뒤에 추가한다."""
+    title = trip_title()
+    data = json_object()
+    seat, stop = data.get("seatNum"), data.get("stop", "")
+    if type(seat) is not int or not isinstance(stop, str):
+        abort(400)
+    stop = stop.strip()
+    if "/" in stop or len(stop) > MAX_STOP:
+        abort(400)
+    with seat_lock, Session(engine) as session:
+        trip = find_trip(session, title, lock=True)
+        if trip is None:
+            abort(404)
+        if not 1 <= seat <= trip.seat_count:
+            abort(400)
+        rows = trip_passengers(session, trip)
+        mine = next((p for p in rows if nickname_of(p.name) == g.member.nickname), None)
+        if any(p.seat_num == seat and p is not mine for p in rows):
+            abort(409)
+        if mine is None:
+            if len(rows) >= MAX_PASSENGERS:
+                abort(409)
+            name = f"{g.member.nickname}/{stop}" if stop else g.member.nickname
+            mine = Passenger(trip_id=trip.id, position=len(rows), name=name)
+            session.add(mine)
+        mine.seat_num, mine.confirmed = seat, True
+        session.commit()
     return "", 204
 
 
