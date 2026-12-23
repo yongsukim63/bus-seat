@@ -11,7 +11,7 @@ from pathlib import Path
 
 from flask import Flask, abort, g, jsonify, request, send_from_directory, session as login_session
 from sqlalchemy import (
-    Boolean, ForeignKey, Integer, String, UniqueConstraint, create_engine, delete, inspect, select, text,
+    Boolean, ForeignKey, Integer, String, UniqueConstraint, create_engine, delete, func, inspect, select, text,
 )
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
@@ -320,6 +320,39 @@ def put_role(member_id):
         if member is None:
             abort(404)
         member.role = role
+    return "", 204
+
+
+@app.get("/api/trips")
+def get_trips():
+    """관리할 수 있는 산행 목록. 관리자는 전체, 산행대장은 자기 산행만."""
+    if g.member.role not in (ADMIN, LEADER):
+        abort(403)
+    query = (select(Trip, func.count(Passenger.id))
+             .outerjoin(Passenger, Passenger.trip_id == Trip.id)
+             .group_by(Trip.id).order_by(Trip.id.desc()))
+    if g.member.role == LEADER:
+        query = query.where(Trip.leader == g.member.nickname)
+    with Session(engine) as session:
+        rows = session.execute(query).all()
+        return jsonify([{"trip": t.title, "leader": t.leader, "seatCount": t.seat_count, "passengers": n}
+                        for t, n in rows])
+
+
+@app.delete("/api/trips")
+def delete_trip():
+    """산행과 탑승자 명단을 지운다. 되돌릴 수 없다. 관리자와 그 산행의 산행대장만 할 수 있다."""
+    if g.member.role not in (ADMIN, LEADER):
+        abort(403)
+    title = trip_title()
+    with seat_lock, Session(engine) as session, session.begin():
+        trip = find_trip(session, title, lock=True)
+        if trip is None:
+            abort(404)
+        if not can_manage(trip):
+            abort(403)
+        session.execute(delete(Passenger).where(Passenger.trip_id == trip.id))
+        session.delete(trip)
     return "", 204
 
 

@@ -228,8 +228,8 @@
   border:2px solid #d1d5db;
   font-size:18px;
 }
-#authBox,#tripBox{width:100%;display:flex;flex-direction:column;gap:14px;}
-#authBox[hidden],#tripBox[hidden],#authBox [hidden]{display:none;}
+#authBox,#tripBox,#tripMenu,#tripForm{width:100%;display:flex;flex-direction:column;gap:14px;}
+#authBox[hidden],#tripBox[hidden],#tripMenu[hidden],#tripForm[hidden],#authBox [hidden]{display:none;}
 .setup-msg{color:#b91c1c;font-size:15px;text-align:center;min-height:1.4em;}
 .link-btn{
   border:none;background:none;color:var(--green-dark);font-family:inherit;
@@ -248,8 +248,10 @@
 #memberList{overflow-y:auto;}
 .member-row{display:flex;align-items:center;gap:10px;padding:10px 2px;border-bottom:1px solid var(--gray-200);font-size:16px;}
 .member-row div{flex:1;min-width:0;overflow-wrap:anywhere;}
+.member-row button{padding:8px 14px;border:none;border-radius:8px;background:#ef4444;color:#fff;font:inherit;font-weight:700;cursor:pointer;}
 .member-row small{display:block;color:var(--gray-500);}
 .member-row select{padding:8px;border-radius:8px;border:1.5px solid var(--gray-200);font:inherit;background:#fff;}
+.setup-btn-sub{background:#fff;color:var(--green-dark);border:2px solid var(--green);}
 .setup-label{display:block;margin:0 0 6px 4px;font-size:16px;font-weight:700;color:var(--gray-700);}
 #seatCountInput{background:#fff;color:var(--gray-900);font-family:inherit;}
 .setup-btn{
@@ -353,10 +355,10 @@
   </div>
 </div>
 
-<!-- 회원 관리 (관리자 전용) -->
+<!-- 회원 관리 (관리자), 산행 관리 (관리자는 전체, 산행대장은 자기 산행) -->
 <div id="memberModal">
   <div class="member-box">
-    <div class="card-title" style="margin:0">회원 관리</div>
+    <div class="card-title" id="manageTitle" style="margin:0"></div>
     <div id="memberList"></div>
     <button class="reset-btn" onclick="closeMembers()">닫기</button>
   </div>
@@ -390,9 +392,16 @@
     <div class="user-row">
       <strong id="userLabel"></strong>
       <button class="link-btn" id="memberBtn" onclick="openMembers()">회원 관리</button>
+      <button class="link-btn" id="tripsBtn" onclick="openTrips()">산행 관리</button>
       <button class="link-btn" onclick="logout()">로그아웃</button>
     </div>
-    <!-- 신규: 버스 종류 선택(산행대장·관리자) / 기존: 산행대장 표시 -->
+    <!-- 산행대장·관리자의 첫 화면. 일반회원은 바로 입장 화면이 나온다 -->
+    <div id="tripMenu" hidden>
+      <button class="setup-btn" id="menuEnter" onclick="setSetupMode('enter')">입장하기</button>
+      <button class="setup-btn setup-btn-sub" id="menuCreate" onclick="setSetupMode('create')">산행만들기</button>
+    </div>
+    <!-- 입장: 산행지만 / 만들기: 버스, 산행제목, 탑승지 -->
+    <div id="tripForm" hidden>
     <div id="leaderNew" style="width:100%">
       <label class="setup-label" for="seatCountInput">버스</label>
       <select class="setup-input" id="seatCountInput">
@@ -414,6 +423,9 @@
       <input class="setup-input" id="stopsInput" placeholder="예: 사당, 양재, 죽전">
     </div>
     <button class="setup-btn" id="enterBtn" onclick="enterBusApp()">입장하기</button>
+    <button class="setup-btn" id="createBtn" onclick="enterBusApp()">산행만들기</button>
+    <button class="link-btn" id="backBtn" onclick="setSetupMode('menu')">← 뒤로</button>
+    </div>
     </div>
   </div>
 </div>
@@ -573,6 +585,11 @@ function startPolling() {
       if(res.status===401){ location.reload(); return; }
       if(!res.ok) return;
       const d = await res.json();
+      if(d === null) { // 산행이 삭제됨
+        clearInterval(pollInterval);
+        alert('이 산행은 삭제되었습니다.');
+        location.reload(); return;
+      }
       // 응답을 기다리는 동안 선택이나 저장이 시작됐으면 오래된 응답을 버린다
       if(pollBlocked()) return;
       if(d && Array.isArray(d.names)){
@@ -1086,12 +1103,12 @@ document.getElementById('tripInput').addEventListener('keydown',function(e){
   if(e.key==='Enter'){ e.preventDefault(); enterBusApp(); }
 });
 
-// 버튼을 누르는 순간 아래의 blur 처리로 칸이 접히면 버튼이 움직여 클릭이 무시되므로, 포커스를 옮기지 않는다
-document.getElementById('enterBtn').addEventListener('mousedown',e=>e.preventDefault());
+// 버튼을 누르는 순간 아래의 blur 처리로 산행대장 칸이 나타나면 버튼이 움직여 클릭이 무시되므로, 포커스를 옮기지 않는다
+for(const id of ['enterBtn','createBtn']) document.getElementById(id).addEventListener('mousedown',e=>e.preventDefault());
 
 // 산행제목 blur → DB 조회 → 산행대장 자동 표시
 document.getElementById('tripInput').addEventListener('blur', async function(){
-  const v=this.value.trim(); if(!v) return;
+  const v=this.value.trim(); if(!v||setupMode!=='enter') return;
   try{
     const r=await fetch(apiUrl('meta', v));
     if(!r.ok) return;
@@ -1099,12 +1116,12 @@ document.getElementById('tripInput').addEventListener('blur', async function(){
     if(m&&m.leader){
       showExistingTrip(m);
     } else {
-      showNewTrip();
+      hideExistingTrip();
     }
   }catch(e){}
 });
 document.getElementById('tripInput').addEventListener('input',function(){
-  if(!this.value.trim()) showNewTrip();
+  if(!this.value.trim()) hideExistingTrip();
 });
 
 // 초기 렌더
@@ -1113,13 +1130,11 @@ renderBus(); renderNames(); updateInfo();
 
 // ===== 산행 메타 =====
 function showExistingTrip(meta){
-  for(const id of ['leaderNew','stopsNew']) document.getElementById(id).style.display='none';
   const d=document.getElementById('leaderOld');
   d.style.display='block'; d.textContent=`🏔 산행대장: ${meta.leader} (${meta.seatCount}인승)`;
 }
 
-function showNewTrip(){
-  for(const id of ['leaderNew','stopsNew']) document.getElementById(id).style.display=canCreateTrip()?'block':'none';
+function hideExistingTrip(){
   document.getElementById('leaderOld').style.display='none';
 }
 
@@ -1141,9 +1156,11 @@ function updateHeader({leader,trip,seatCount}){
       `🚌 행복한산행산악회 / ${leader} / ${trip} (${seatCount}인승)`;
 }
 
+// 입장 화면이면 기존 산행에 입장하고, 만들기 화면이면 새 산행을 만들고 입장한다
 async function enterBusApp(){
+  const create=setupMode==='create';
   const tripVal=document.getElementById('tripInput').value.trim();
-  if(!tripVal){ alert(canCreateTrip()?'산행제목을 입력해주세요.':'산행지를 입력해주세요.'); return; }
+  if(!tripVal){ alert(create?'산행제목을 입력해주세요.':'산행지를 입력해주세요.'); return; }
   let meta=null;
   try{
     const r=await fetch(apiUrl('meta', tripVal));
@@ -1151,9 +1168,13 @@ async function enterBusApp(){
     meta=await r.json();
   }catch(e){ alert('네트워크 오류'); return; }
 
-  if(!meta){
-    // 신규 산행 → 산행대장·관리자만 개설 가능 (개설한 사람이 산행대장)
-    if(!canCreateTrip()){ alert('없는 산행입니다. 산행지를 확인해 주세요.'); return; }
+  if(create && meta){ alert('이미 있는 산행제목입니다. 다른 제목을 입력하거나, 뒤로 가서 입장하기를 눌러 주세요.'); return; }
+  if(!create && !meta){
+    alert(canCreateTrip()?'없는 산행입니다. 새로 만들려면 뒤로 가서 산행만들기를 눌러 주세요.':'없는 산행입니다. 산행지를 확인해 주세요.');
+    return;
+  }
+  if(create){
+    // 신규 산행 → 산행대장·관리자만 개설 가능 (서버에서도 검사, 개설한 사람이 산행대장)
     const stopList=parseStops(document.getElementById('stopsInput').value);
     if(!stopList) return;
     if(!confirm(`'${tripVal}' 산행을 새로 만들까요?\n탑승지: ${stopList.join(' → ')||'목록 없음'}`)) return;
@@ -1189,6 +1210,7 @@ async function enterBusApp(){
 // ===== 회원 =====
 const ROLE_NAMES={admin:'관리자',leader:'산행대장',member:'일반회원'};
 let signupMode=false;
+let setupMode='enter';
 
 function canCreateTrip(){ return !!me && me.role!=='member'; }
 
@@ -1202,11 +1224,22 @@ function showSetup(){
   if(!me) return;
   document.getElementById('userLabel').textContent=`${me.nickname} (${ROLE_NAMES[me.role]})`;
   document.getElementById('memberBtn').style.display=me.role==='admin'?'':'none';
-  // 회원에게는 '산행지' 칸 하나만 보인다 (산행대장이 정한 산행제목을 입력)
-  const word=canCreateTrip()?'산행제목':'산행지';
+  document.getElementById('tripsBtn').style.display=canCreateTrip()?'':'none';
+  setSetupMode(canCreateTrip()?'menu':'enter');
+}
+
+// 첫 화면 전환. menu: 입장/만들기 선택, enter: 산행지 칸 하나, create: 버스·산행제목·탑승지
+function setSetupMode(mode){
+  setupMode=mode;
+  const creating=mode==='create', word=creating?'산행제목':'산행지';
+  document.getElementById('tripMenu').hidden=mode!=='menu';
+  document.getElementById('tripForm').hidden=mode==='menu';
+  for(const id of ['leaderNew','stopsNew','createBtn']) document.getElementById(id).style.display=creating?'':'none';
+  document.getElementById('enterBtn').style.display=creating?'none':'';
+  document.getElementById('backBtn').style.display=canCreateTrip()?'':'none';
   document.getElementById('tripLabel').textContent=word;
   document.getElementById('tripInput').placeholder=word+' 입력';
-  showNewTrip();
+  hideExistingTrip();
 }
 
 function setSignupMode(on){
@@ -1259,6 +1292,7 @@ async function openMembers(){
     if(!r.ok) throw new Error('HTTP '+r.status);
     members=await r.json();
   }catch(e){ alert('회원 목록을 불러오지 못했습니다.'); return; }
+  document.getElementById('manageTitle').textContent='회원 관리';
   const list=document.getElementById('memberList');
   list.innerHTML='';
   members.forEach(m=>{
@@ -1282,6 +1316,37 @@ async function openMembers(){
       sel.disabled=false;
     });
     row.append(info,sel); list.appendChild(row);
+  });
+  document.getElementById('memberModal').classList.add('show');
+}
+async function openTrips(){
+  let trips;
+  try{
+    const r=await fetch('/api/trips');
+    if(!r.ok) throw new Error('HTTP '+r.status);
+    trips=await r.json();
+  }catch(e){ alert('산행 목록을 불러오지 못했습니다.'); return; }
+  document.getElementById('manageTitle').textContent=me.role==='admin'?'산행 관리':'내 산행 관리';
+  const list=document.getElementById('memberList');
+  list.textContent=trips.length?'':'아직 만든 산행이 없습니다.';
+  trips.forEach(t=>{
+    const row=document.createElement('div'); row.className='member-row';
+    const info=document.createElement('div'); info.textContent=t.trip;
+    const detail=document.createElement('small');
+    detail.textContent=`산행대장 ${t.leader} · ${t.seatCount}인승 · 탑승자 ${t.passengers}명`;
+    info.appendChild(detail);
+    const del=document.createElement('button'); del.textContent='삭제';
+    del.setAttribute('aria-label',t.trip+' 삭제');
+    del.addEventListener('click',async()=>{
+      if(!confirm(`'${t.trip}' 산행을 삭제할까요?\n탑승자 ${t.passengers}명의 명단과 좌석이 모두 지워지며 되돌릴 수 없습니다.`)) return;
+      del.disabled=true;
+      try{
+        const r=await fetch('/api/trips?trip='+encodeURIComponent(t.trip),{method:'DELETE'});
+        if(!r.ok&&r.status!==404) throw new Error('HTTP '+r.status); // 404: 이미 삭제됨
+      }catch(e){ del.disabled=false; alert('산행을 삭제하지 못했습니다.'); return; }
+      await openTrips();
+    });
+    row.append(info,del); list.appendChild(row);
   });
   document.getElementById('memberModal').classList.add('show');
 }
