@@ -251,7 +251,7 @@ def get_meta():
 
 @app.put("/api/meta")
 def create_meta():
-    """산행을 새로 만든다. 만든 사람이 산행대장이 된다. 이미 있으면 바꾸지 않고 기존 정보를 돌려준다."""
+    """산행을 새로 만든다. 만든 사람이 산행대장 겸 첫 탑승자가 된다. 이미 있으면 바꾸지 않고 기존 정보를 돌려준다."""
     if g.member.role not in (ADMIN, LEADER):
         abort(403)
     title = trip_title()
@@ -264,6 +264,8 @@ def create_meta():
             trip = Trip(title=title, leader=g.member.nickname, seat_count=seat_count)
             session.add(trip)
             try:
+                session.flush()  # trip.id를 받는다
+                session.add(Passenger(trip_id=trip.id, position=0, name=trip.leader))
                 session.commit()
             except IntegrityError:  # 다른 사람이 동시에 같은 산행을 만든 경우
                 session.rollback()

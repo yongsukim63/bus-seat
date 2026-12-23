@@ -563,10 +563,8 @@ function allConfirmed() {
 }
 
 function selectPerson(i) {
-  const all = allConfirmed();
-
-  if(all) {
-    // 전원 완료 모드: 누구든 자유롭게 선택 가능
+  if(allConfirmed() || canManage) {
+    // 전원 완료 모드 또는 산행대장·관리자: 순서와 관계없이 선택 가능
     if(activeIdx === i) {
       activeIdx=null; pendingSeat=null;
       document.getElementById('confirmBtn').style.display='none';
@@ -662,7 +660,7 @@ function renderNames() {
     if(i===activeIdx) cls+=' active';
     else if(n.confirmed) cls+=' assigned';
     div.className=cls;
-    const isLocked=!allConfirmed()&&!n.confirmed&&i!==activeIdx&&nextIdx!==-1&&i>nextIdx;
+    const isLocked=!canManage&&!allConfirmed()&&!n.confirmed&&i!==activeIdx&&nextIdx!==-1&&i>nextIdx;
     if(isLocked) div.style.opacity='0.4';
 
     const badge=document.createElement('span');
