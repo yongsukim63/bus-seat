@@ -150,13 +150,28 @@ app.config.update(
 PUBLIC_ENDPOINTS = {"index", "signup", "login", "logout", "get_me"}
 
 
+def session_check(member):
+    """로그인 쿠키가 이 회원의 것인지 확인하는 값.
+
+    SQLite는 삭제된 회원의 id를 새 회원에게 다시 줄 수 있어서 id만으로는 구분할 수 없다."""
+    return hashlib.sha256(member.password_hash.encode()).hexdigest()[:16]
+
+
+def start_login(member):
+    login_session.clear()
+    login_session["member_id"] = member.id
+    login_session["check"] = session_check(member)
+
+
 @app.before_request
 def load_member():
     g.member = None
     member_id = login_session.get("member_id")
     if member_id is not None:
         with Session(engine) as session:
-            g.member = session.get(Member, member_id)
+            member = session.get(Member, member_id)
+        if member and login_session.get("check") == session_check(member):
+            g.member = member
     if g.member is None and request.endpoint and request.endpoint not in PUBLIC_ENDPOINTS:
         abort(401)
 
@@ -250,8 +265,7 @@ def signup():
             session.commit()
         except IntegrityError:  # 이미 있는 닉네임
             abort(409)
-        login_session.clear()
-        login_session["member_id"] = member.id
+        start_login(member)
         return jsonify(member_json(member)), 201
 
 
@@ -288,8 +302,7 @@ def login():
         abort(401)
     with login_lock:
         login_attempts.pop(key, None)
-    login_session.clear()
-    login_session["member_id"] = member.id
+    start_login(member)
     return jsonify(member_json(member))
 
 
@@ -321,6 +334,20 @@ def put_role(member_id):
         if member is None:
             abort(404)
         member.role = role
+    return "", 204
+
+
+@app.delete("/api/members/<int:member_id>")
+def delete_member(member_id):
+    """회원 계정을 지운다. 되돌릴 수 없다. 만든 산행과 탑승자 명단의 이름·좌석은 그대로 둔다."""
+    # 관리자가 한 명도 남지 않는 일을 막기 위해 자기 계정은 삭제할 수 없다
+    if g.member.role != ADMIN or member_id == g.member.id:
+        abort(403)
+    with Session(engine) as session, session.begin():
+        member = session.get(Member, member_id)
+        if member is None:
+            abort(404)
+        session.delete(member)
     return "", 204
 
 

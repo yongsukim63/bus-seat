@@ -1328,7 +1328,22 @@ async function openMembers(){
       }catch(e){ sel.value=m.role; alert('등급을 바꾸지 못했습니다.'); }
       sel.disabled=false;
     });
-    row.append(info,sel); list.appendChild(row);
+    row.append(info,sel);
+    if(m.id!==me.id){ // 자기 계정은 삭제 불가
+      const del=document.createElement('button'); del.textContent='삭제';
+      del.setAttribute('aria-label',m.nickname+' 삭제');
+      del.addEventListener('click',async()=>{
+        if(!confirm(`'${m.nickname}' 회원을 삭제할까요?\n계정이 지워지며 되돌릴 수 없습니다.\n만든 산행과 지정된 좌석은 그대로 남습니다.`)) return;
+        del.disabled=true;
+        try{
+          const r=await fetch(`/api/members/${m.id}`,{method:'DELETE'});
+          if(!r.ok&&r.status!==404) throw new Error('HTTP '+r.status); // 404: 이미 삭제됨
+        }catch(e){ del.disabled=false; alert('회원을 삭제하지 못했습니다.'); return; }
+        row.remove();
+      });
+      row.append(del);
+    }
+    list.appendChild(row);
   });
   document.getElementById('memberModal').classList.add('show');
 }
