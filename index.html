@@ -33,6 +33,9 @@
     color:var(--green-dark);font:inherit;font-size:14px;font-weight:700;cursor:pointer;white-space:nowrap;
   }
   .top-bar h2{min-width:0;overflow-wrap:anywhere;font-size:14px;font-weight:700;color:var(--gray-900);}
+  #tripLink{display:flex;align-items:center;gap:8px;padding:4px 14px;font-size:14px;flex-shrink:0;}
+  #tripLink span,#tripLink button{flex-shrink:0;}
+  #tripLink a{flex:1;min-width:0;color:var(--green-dark);overflow-wrap:anywhere;}
   @media (max-width:560px){ .top-bar{flex-wrap:wrap;} .top-bar h2{flex-basis:100%;} .top-actions{margin-left:auto;} }
 
   .main-layout{
@@ -479,6 +482,9 @@
   <div class="main-layout">
     <div class="left-panel">
       <div class="card" id="leaderContact" style="display:none"></div>
+      <div class="card" id="tripLink" style="display:none">
+        <span>🔗 산행 링크</span><a id="tripLinkUrl"></a><button class="link-btn" onclick="copyTripLink()">복사</button>
+      </div>
       <div class="card" id="stopRoute" style="display:none">
         <div class="stop-head"><span>🚏 탑승지</span><button class="link-btn" id="editStopsBtn" onclick="toggleStopEdit()">추가·삭제</button></div>
         <ol aria-label="탑승지 순서"></ol>
@@ -1293,9 +1299,18 @@ async function enterTrip(title){
 // 산행마다 주소가 다르다(/?trip=산행제목). 이 주소로 열거나 새로고침하면 그 산행이 바로 나온다
 function tripUrl(title){ return '/?trip='+encodeURIComponent(title); }
 
+// 산행대장·관리자에게 회원들에게 보낼 링크를 보여 준다. 한글은 읽을 수 있게 그대로 둔다
+function showTripLink(title){
+  document.getElementById('tripLink').style.display=canManage?'':'none';
+  const a=document.getElementById('tripLinkUrl');
+  a.href=tripUrl(title);
+  a.textContent=location.origin+'/?trip='+Array.from(title,c=>/[가-힣]/.test(c)?c:encodeURIComponent(c)).join('');
+}
+
 async function copyTripLink(){
   const url=location.origin+tripUrl(currentTrip);
-  try{ await navigator.clipboard.writeText(url); showToast('이 산행의 링크를 복사했습니다.'); }
+  const local=['127.0.0.1','localhost'].includes(location.hostname);
+  try{ await navigator.clipboard.writeText(url); showToast(local?'복사했습니다. 이 주소는 이 PC에서만 열립니다.':'이 산행의 링크를 복사했습니다.'); }
   catch(e){ prompt('이 산행의 링크입니다. 복사해 주세요.',url); } // HTTPS가 아니면 자동 복사가 안 된다
 }
 
@@ -1312,7 +1327,7 @@ async function openTrip(meta){
   await loadDB();
   document.getElementById('setupScreen').style.display='none';
   document.getElementById('appScreen').style.display='flex';
-  updateHeader(meta); showLeaderContact(meta);
+  updateHeader(meta); showLeaderContact(meta); showTripLink(meta.trip);
   renderBus(); renderNames(); updateInfo();
   startPolling();
 }
