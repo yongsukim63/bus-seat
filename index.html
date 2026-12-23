@@ -448,6 +448,7 @@ let layout=buildLayout(DEFAULT_SEAT_COUNT);
 let names=[], seatMap={}, activeIdx=null, pendingSeat=null;
 let currentTrip = null;
 let me = null;          // 로그인한 회원
+let isTripLeader = false; // 내가 이 산행의 대장인지 (대장은 항상 명단 1번)
 let canManage = false;  // 이 산행의 탑승자 추가·삭제·초기화 권한 (서버에서도 검사)
 let lastSave = 0; // 저장 후 폴링 덮어쓰기 방지
 
@@ -494,21 +495,33 @@ function startPolling() {
   if(pollInterval) clearInterval(pollInterval);
   pollInterval = setInterval(async () => {
     if(!currentTrip) return;
-    if(activeIdx !== null) return;
-    if(Date.now() - lastSave < 5000) return;
+    if(pollBlocked()) return;
     try {
       const res = await fetch(apiUrl('seats', currentTrip));
       if(res.status===401){ location.reload(); return; }
       if(!res.ok) return;
       const d = await res.json();
       // 응답을 기다리는 동안 선택이나 저장이 시작됐으면 오래된 응답을 버린다
-      if(activeIdx !== null || Date.now() - lastSave < 5000) return;
+      if(pollBlocked()) return;
       if(d && Array.isArray(d.names)){
         names=d.names; seatMap=d.seatMap||{};
+        if(activeIdx!==null) pendingSeat=names[activeIdx].seatNum||null;
         renderBus(); renderNames(); updateInfo();
       }
     } catch(e) {}
   }, 3000);
+}
+
+// 산행대장 본인을 선택 상태로 만든다 (좌석을 누르면 바로 지정·변경)
+function selectSelf() {
+  if(!isTripLeader || !names[0]) return;
+  activeIdx=0; pendingSeat=names[0].seatNum||null;
+  document.getElementById('confirmBtn').style.display='block';
+}
+
+// 선택 중에는 갱신을 멈춘다. 단, 대장 본인은 항상 1번이라 선택 중에도 갱신해도 안전하다
+function pollBlocked() {
+  return (activeIdx !== null && !(isTripLeader && activeIdx === 0)) || Date.now() - lastSave < 5000;
 }
 
 function saveLocal() { saveDB(); }
@@ -517,7 +530,9 @@ function addName() {
   const inp = document.getElementById('nameInput');
   const v = inp.value.trim();
   if(!v) return;
-  names.push({name:v, seatNum:null, confirmed:false});
+  const nick=s=>s.split('/')[0].trim();
+  if(names[0] && nick(v)===nick(names[0].name)) names[0].name=v; // 대장은 중복 추가하지 않고 탑승지만 바꾼다
+  else names.push({name:v, seatNum:null, confirmed:false});
   inp.value=''; inp.focus();
   saveLocal(); renderNames(); renderBus(); updateInfo();
 }
@@ -628,9 +643,11 @@ function confirmSeat() {
 }
 
 function resetAll() {
-  if(confirm('좌석 배치를 전체 초기화할까요?')) {
-    names=[]; seatMap={}; activeIdx=null; pendingSeat=null;
+  if(confirm('산행대장을 제외한 탑승자와 모든 좌석 지정을 초기화할까요?')) {
+    names=names.slice(0,1).map(n=>({...n, seatNum:null, confirmed:false}));
+    seatMap={}; activeIdx=null; pendingSeat=null;
     document.getElementById('confirmBtn').style.display='none';
+    selectSelf();
     saveLocal(); renderNames(); renderBus(); updateInfo();
   }
 }
@@ -641,6 +658,11 @@ function updateInfo(msg) {
   const total=names.length;
   if(total===0) { info.textContent=canManage?'탑승자를 추가하고 이름을 선택하세요.':'아직 등록된 탑승자가 없습니다. 산행대장에게 문의하세요.'; return; }
   const confirmed=names.filter(n=>n.confirmed).length;
+  if(activeIdx===0 && isTripLeader) {
+    const seat=names[0].seatNum;
+    info.textContent=seat ? `내 좌석: ${seat}번. 바꾸려면 다른 좌석을 누른 뒤 완료를 누르세요.` : '내 좌석을 고른 뒤 완료를 누르세요.';
+    return;
+  }
   if(activeIdx!==null) {
     info.textContent=names[activeIdx].name+' 님 좌석 선택 중...'; return;
   }
@@ -701,7 +723,7 @@ function renderNames() {
     const delBtn=document.createElement('button');
     delBtn.className='del-btn'; delBtn.textContent='✕';
     delBtn.addEventListener('click',(e)=>deleteName(i,e));
-    if(canManage) div.appendChild(delBtn);
+    if(canManage && i>0) div.appendChild(delBtn); // 1번은 산행대장이므로 삭제 불가
     div.addEventListener('click',()=>selectPerson(i));
     list.appendChild(div);
   });
@@ -897,7 +919,9 @@ async function enterBusApp(){
   currentTrip=tripVal;
   canManage=meta.canManage;
   for(const id of ['nameInputRow','resetBtn']) document.getElementById(id).style.display=canManage?'':'none';
+  isTripLeader=canManage && me.nickname===meta.leader;
   await loadDB();
+  selectSelf();
   document.getElementById('setupScreen').style.display='none';
   document.getElementById('appScreen').style.display='flex';
   updateHeader(meta); showLeaderContact(meta);
@@ -951,6 +975,7 @@ document.getElementById('authBox').addEventListener('submit',async function(e){
   try{
     const r=await sendJson('POST',signupMode?'/api/signup':'/api/login',body);
     if(r.status===409) msg.textContent='이미 사용 중인 닉네임입니다.';
+    else if(r.status===429) msg.textContent='로그인을 여러 번 실패했습니다. 5분 뒤 다시 시도해 주세요.';
     else if(r.status===401) msg.textContent='닉네임 또는 비밀번호가 맞지 않습니다.';
     else if(!r.ok) msg.textContent='입력 내용을 확인해 주세요.';
     else{ me=await r.json(); document.getElementById('authPw').value=''; showSetup(); }

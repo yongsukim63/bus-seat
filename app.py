@@ -3,6 +3,8 @@ import os
 import re
 import secrets
 import sys
+import threading
+import time
 from pathlib import Path
 
 from flask import Flask, abort, g, jsonify, request, send_from_directory, session as login_session
@@ -23,6 +25,7 @@ MAX_TITLE = 100
 MAX_NAME = 50
 MAX_NICKNAME = 20
 MIN_PASSWORD, MAX_PASSWORD = 8, 128
+LOGIN_LIMIT, LOGIN_WINDOW = 5, 300  # 300초 안에 5번 틀리면 로그인을 막는다
 ADMIN, LEADER, MEMBER = "admin", "leader", "member"  # 관리자, 산행대장, 일반회원
 ROLES = (ADMIN, LEADER, MEMBER)
 
@@ -76,6 +79,33 @@ def add_seat_count_column():
 
 
 add_seat_count_column()
+
+
+def nickname_of(name):
+    """탑승자 이름 '닉네임/탑승지'에서 닉네임"""
+    return name.split("/")[0].strip()
+
+
+def put_leaders_first():
+    """산행대장은 항상 1번 탑승자다. 이전 버전에서 만든 산행의 명단을 여기에 맞춘다."""
+    with Session(engine) as session, session.begin():
+        for trip in session.scalars(select(Trip)).all():
+            rows = [
+                {"name": p.name, "seat_num": p.seat_num, "confirmed": p.confirmed}
+                for p in session.scalars(
+                    select(Passenger).where(Passenger.trip_id == trip.id).order_by(Passenger.position))
+            ]
+            leader = nickname_of(trip.leader)
+            index = next((i for i, r in enumerate(rows) if nickname_of(r["name"]) == leader), None)
+            if index == 0:
+                continue
+            first = {"name": trip.leader} if index is None else rows.pop(index)
+            session.execute(delete(Passenger).where(Passenger.trip_id == trip.id))
+            session.add_all(
+                Passenger(trip_id=trip.id, position=i, **r) for i, r in enumerate([first, *rows]))
+
+
+put_leaders_first()
 
 
 def load_secret_key():
@@ -198,16 +228,39 @@ def signup():
         return jsonify(member_json(member)), 201
 
 
+login_attempts = {}  # 회원 id(없는 회원은 닉네임) -> 최근 시도 시각들. 서버를 다시 시작하면 초기화된다
+login_lock = threading.Lock()
+
+
+def limit_login(key):
+    """비밀번호를 확인하기 전에 시도를 기록해, 동시에 여러 번 보내도 제한을 넘을 수 없게 한다."""
+    now = time.monotonic()
+    with login_lock:
+        for k in [k for k, times in login_attempts.items() if now - times[-1] >= LOGIN_WINDOW]:
+            del login_attempts[k]
+        times = [t for t in login_attempts.get(key, []) if now - t < LOGIN_WINDOW]
+        if len(times) >= LOGIN_LIMIT:
+            abort(429)
+        login_attempts[key] = [*times, now]
+
+
 @app.post("/api/login")
 def login():
     data = json_object()
     nickname, password = data.get("nickname"), data.get("password")
     if not isinstance(nickname, str) or not isinstance(password, str) or len(password) > MAX_PASSWORD:
         abort(400)
+    nickname = nickname.strip()
+    if len(nickname) > MAX_NICKNAME:
+        abort(401)
     with Session(engine) as session:
-        member = session.scalar(select(Member).where(Member.nickname == nickname.strip()))
+        member = session.scalar(select(Member).where(Member.nickname == nickname))
+    key = member.id if member else nickname
+    limit_login(key)
     if member is None or not check_password_hash(member.password_hash, password):
         abort(401)
+    with login_lock:
+        login_attempts.pop(key, None)
     login_session.clear()
     login_session["member_id"] = member.id
     return jsonify(member_json(member))
@@ -283,7 +336,7 @@ def get_seats():
             select(Passenger).where(Passenger.trip_id == trip.id).order_by(Passenger.position)
         ).all()
         names = [{"name": p.name, "seatNum": p.seat_num, "confirmed": p.confirmed} for p in rows]
-        nicknames = [p.name.split("/")[0].strip() for p in rows]
+        nicknames = [nickname_of(p.name) for p in rows]
         if can_manage(trip):
             # 모든 탑승자의 전화번호는 이 산행의 산행대장과 관리자에게만 보낸다. 회원이 아니면 None
             phones = dict(session.execute(
@@ -329,6 +382,9 @@ def put_seats():
             abort(404)
         if used and max(used) > trip.seat_count:
             abort(400)
+        # 산행대장은 항상 1번 탑승자다
+        if not passengers or nickname_of(passengers[0]["name"]) != nickname_of(trip.leader):
+            abort(409)
         if not can_manage(trip):
             # 탑승자 명단은 바꿀 수 없고 좌석만 지정할 수 있다
             current = session.scalars(
