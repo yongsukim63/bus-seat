@@ -504,6 +504,7 @@
         <div class="info-bar" id="infoBar">탑승자를 추가하고 이름을 선택하세요.</div>
         
 <button class="reset-btn" id="myCancelBtn" onclick="cancelMyTrip()" style="display:none">✕ 내 산행 취소</button>
+<button class="reset-btn" id="tripCancelBtn" onclick="cancelTrip()" style="display:none">🚫 산행 취소 (모두 삭제)</button>
 <button class="reset-btn" id="resetBtn" onclick="resetAll()">⟳ 전체 초기화</button>
       </div>
     </div>
@@ -645,7 +646,7 @@ function startPolling() {
       const d = await res.json();
       if(d === null) { // 산행이 삭제됨
         clearInterval(pollInterval);
-        alert('이 산행은 삭제되었습니다.');
+        alert('이 산행은 취소되었습니다.');
         location.href='/'; return;
       }
       // 응답을 기다리는 동안 선택이나 저장이 시작됐으면 오래된 응답을 버린다
@@ -685,6 +686,7 @@ let _pendingDeleteIdx = null;
 
 function deleteName(i, e) {
   e.stopPropagation();
+  if(isTripLeader && i === myIndex()) { cancelTrip(); return; } // 산행대장이 빠지면 산행 전체를 취소한다
   _pendingDeleteIdx = i;
   const nm = names[i] ? names[i].name : '';
   document.getElementById('delTargetName').textContent = `"${nm}"`;
@@ -909,6 +911,25 @@ async function cancelMyTrip() {
   } catch(e) { console.error('취소 실패', e); showToast('취소하지 못했습니다. 연결을 확인해 주세요.'); return; }
   finally { btn.disabled=false; }
   await loadDB(); renderNames(); renderBus(); updateInfo();
+}
+
+// 산행대장이 산행 자체를 취소한다. 이 산행의 명단·좌석·탑승지가 모두 지워진다
+async function cancelTrip() {
+  if(!confirm(`'${currentTrip}' 산행을 취소할까요?\n탑승자 ${names.length}명의 명단과 좌석, 탑승지, 산행이 모두 지워지며 되돌릴 수 없습니다.`)) return;
+  const btn=document.getElementById('tripCancelBtn');
+  btn.disabled=true;
+  clearInterval(pollInterval); // 지우는 동안 '삭제되었습니다' 안내가 겹치지 않게 한다
+  try {
+    await saveQueue;
+    const res=await fetch('/api/trips?trip='+encodeURIComponent(currentTrip), {method:'DELETE'});
+    if(res.status===401||res.status===403){ location.reload(); return; } // 로그인이나 등급이 바뀜
+    if(!res.ok && res.status!==404) throw new Error('HTTP '+res.status); // 404: 이미 삭제됨
+  } catch(e) {
+    console.error('산행 취소 실패', e); btn.disabled=false; startPolling();
+    showToast('산행을 취소하지 못했습니다. 연결을 확인해 주세요.'); return;
+  }
+  alert('산행을 취소했습니다.');
+  location.href='/';
 }
 
 function selectPerson(i) {
@@ -1276,6 +1297,7 @@ async function openTrip(meta){
   setStops(meta.stops);
   tripLeader=meta.leader;
   isTripLeader=canManage && me.nickname===meta.leader;
+  document.getElementById('tripCancelBtn').style.display=isTripLeader?'':'none';
   await loadDB();
   document.getElementById('setupScreen').style.display='none';
   document.getElementById('appScreen').style.display='flex';
