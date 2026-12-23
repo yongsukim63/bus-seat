@@ -503,6 +503,7 @@
 <button class="confirm-btn" id="confirmBtn" onclick="confirmSeat()">✓ 좌석 지정 완료</button>
         <div class="info-bar" id="infoBar">탑승자를 추가하고 이름을 선택하세요.</div>
         
+<button class="reset-btn" id="myCancelBtn" onclick="cancelMyTrip()" style="display:none">✕ 내 산행 취소</button>
 <button class="reset-btn" id="resetBtn" onclick="resetAll()">⟳ 전체 초기화</button>
       </div>
     </div>
@@ -892,6 +893,24 @@ async function chooseMySeat(seatNum) {
   await loadDB(); renderNames(); renderBus(); updateInfo();
 }
 
+// 회원 본인의 산행 참석을 취소한다. 좌석이 비고 명단에서도 빠진다
+async function cancelMyTrip() {
+  const mine=names[myIndex()];
+  if(!mine) return;
+  if(!confirm(`'${currentTrip}' 산행을 취소할까요?\n${mine.seatNum ? `${mine.seatNum}번 좌석이 취소되고 ` : ''}명단에서 빠집니다. 빈 좌석이 있으면 다시 신청할 수 있습니다.`)) return;
+  const btn=document.getElementById('myCancelBtn');
+  btn.disabled=true;
+  try {
+    await saveQueue;
+    const res=await fetch(apiUrl('my-seat', currentTrip), {method:'DELETE'});
+    if(res.status===401){ location.reload(); return; }
+    if(!res.ok && res.status!==404) throw new Error('HTTP '+res.status); // 404: 이미 취소됨
+    showToast('산행을 취소했습니다.');
+  } catch(e) { console.error('취소 실패', e); showToast('취소하지 못했습니다. 연결을 확인해 주세요.'); return; }
+  finally { btn.disabled=false; }
+  await loadDB(); renderNames(); renderBus(); updateInfo();
+}
+
 function selectPerson(i) {
   if((!canManage || isTripLeader) && i === myIndex()) { showToast('바꾸려면 원하는 빈 좌석을 누르세요.'); return; }
   if(allConfirmed() || canManage) {
@@ -990,6 +1009,8 @@ function updateInfo(msg) {
 function formatPhone(p) { return p.replace(/^(\d{3})(\d{3,4})(\d{4})$/,'$1-$2-$3'); }
 
 function renderNames() {
+  // 대장·관리자는 명단의 ✕로 취소한다
+  document.getElementById('myCancelBtn').style.display=!canManage && myIndex()>=0 ? '' : 'none';
   showStopRoute();
   const list=document.getElementById('nameList');
   list.innerHTML='';

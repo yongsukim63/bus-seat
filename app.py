@@ -438,22 +438,28 @@ def delete_password(member_id):
     return "", 204
 
 
+def remove_from_trip(session, trip, nickname):
+    """산행 명단에서 이 닉네임을 지우고 좌석을 취소한다. 명단에 없었으면 False. seat_lock을 잡고 호출한다."""
+    rows = trip_passengers(session, trip)
+    kept = [p for p in rows if nickname_of(p.name) != nickname]
+    if len(kept) == len(rows):
+        return False
+    for p in rows:
+        if p not in kept:
+            session.delete(p)
+    session.flush()
+    for i, p in enumerate(kept):  # 순번이 겹치지 않도록 앞에서부터 당긴다
+        p.position = i
+        session.flush()
+    return True
+
+
 def remove_member(session, member):
     """회원 계정을 지우고 모든 산행에서 좌석을 취소한다(명단에서도 삭제). seat_lock을 잡고 호출한다.
 
     만든 산행은 다른 탑승자가 있으므로 그대로 둔다."""
     for trip in session.scalars(select(Trip).order_by(Trip.id).with_for_update()).all():
-        rows = trip_passengers(session, trip)
-        kept = [p for p in rows if nickname_of(p.name) != member.nickname]
-        if len(kept) == len(rows):
-            continue
-        for p in rows:
-            if p not in kept:
-                session.delete(p)
-        session.flush()
-        for i, p in enumerate(kept):  # 순번이 겹치지 않도록 앞에서부터 당긴다
-            p.position = i
-            session.flush()
+        remove_from_trip(session, trip, member.nickname)
     session.delete(member)
 
 
@@ -746,6 +752,17 @@ def put_my_seat():
             mine.name = f"{g.member.nickname}/{stop}"
         mine.seat_num, mine.confirmed = seat, True
         session.commit()
+    return "", 204
+
+
+@app.delete("/api/my-seat")
+def cancel_my_seat():
+    """로그인한 회원 본인의 산행 참석을 취소한다. 좌석이 비고 명단에서도 빠진다."""
+    title = trip_title()
+    with seat_lock, Session(engine) as session, session.begin():
+        trip = find_trip(session, title, lock=True)
+        if trip is None or not remove_from_trip(session, trip, g.member.nickname):
+            abort(404)
     return "", 204
 
 
