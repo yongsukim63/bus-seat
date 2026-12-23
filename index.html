@@ -309,14 +309,15 @@
 
 
 /* ── 삭제 확인 모달 ── */
-#deleteModal,#stopModal{
+#deleteModal,#stopModal,#withdrawModal{
   display:none;
   position:fixed;inset:0;z-index:10000;
   background:rgba(0,0,0,.45);
   align-items:center;justify-content:center;
 }
-#deleteModal.show,#stopModal.show{display:flex;}
-#stopModal select{
+#deleteModal.show,#stopModal.show,#withdrawModal.show{display:flex;}
+#withdrawModal .setup-msg{margin-bottom:10px;}
+#stopModal select,#withdrawModal input{
   width:100%;padding:12px;margin-bottom:16px;border-radius:8px;border:1.5px solid var(--gray-200);
   font:inherit;font-size:17px;background:#fff;color:var(--gray-900);
 }
@@ -392,6 +393,19 @@
   </form>
 </div>
 
+<!-- 회원 탈퇴 모달 -->
+<div id="withdrawModal">
+  <form class="delete-box" id="withdrawForm">
+    <p><span class="del-name">회원 탈퇴</span><br>계정이 지워지고 모든 산행의 내 좌석이 취소됩니다. 되돌릴 수 없습니다.</p>
+    <input id="withdrawPw" type="password" maxlength="128" placeholder="비밀번호 확인" aria-label="비밀번호 확인" autocomplete="current-password" required>
+    <div class="setup-msg" id="withdrawMsg" role="alert"></div>
+    <div class="delete-actions">
+      <button class="btn-confirm-del" id="withdrawBtn">탈퇴</button>
+      <button class="btn-cancel-del" type="button" onclick="closeWithdraw()">취소</button>
+    </div>
+  </form>
+</div>
+
 <div id="setupScreen">
   <div class="setup-box">
     <img class="setup-logo" src="" id="setupLogo">
@@ -410,6 +424,7 @@
       <button class="link-btn" id="memberBtn" onclick="openMembers()">회원 관리</button>
       <button class="link-btn" id="tripsBtn" onclick="openTrips()">산행 관리</button>
       <button class="link-btn" onclick="logout()">로그아웃</button>
+      <button class="link-btn" onclick="openWithdraw()">회원 탈퇴</button>
     </div>
     <!-- 산행대장·관리자의 첫 화면. 일반회원은 바로 입장 화면이 나온다 -->
     <div id="tripMenu" hidden>
@@ -1301,6 +1316,29 @@ async function logout(){
   }catch(e){ alert('로그아웃하지 못했습니다. 연결을 확인해 주세요.'); }
 }
 
+function openWithdraw(){
+  document.getElementById('withdrawPw').value='';
+  document.getElementById('withdrawMsg').textContent='';
+  document.getElementById('withdrawModal').classList.add('show');
+  document.getElementById('withdrawPw').focus();
+}
+function closeWithdraw(){ document.getElementById('withdrawModal').classList.remove('show'); }
+document.getElementById('withdrawForm').addEventListener('submit',async function(e){
+  e.preventDefault();
+  const msg=document.getElementById('withdrawMsg'), btn=document.getElementById('withdrawBtn');
+  msg.textContent=''; btn.disabled=true;
+  try{
+    const r=await sendJson('DELETE','/api/me',{password:document.getElementById('withdrawPw').value});
+    if(r.ok){ alert('탈퇴했습니다. 그동안 이용해 주셔서 감사합니다.'); location.reload(); return; }
+    if(r.status===401){ location.reload(); return; }
+    if(r.status===403) msg.textContent='비밀번호가 맞지 않습니다.';
+    else if(r.status===409) msg.textContent='마지막 관리자는 탈퇴할 수 없습니다. 다른 회원을 관리자로 지정한 뒤 탈퇴해 주세요.';
+    else if(r.status===429) msg.textContent='비밀번호를 여러 번 틀렸습니다. 5분 뒤 다시 시도해 주세요.';
+    else msg.textContent='탈퇴하지 못했습니다.';
+  }catch(err){ msg.textContent='서버에 연결하지 못했습니다.'; }
+  btn.disabled=false;
+});
+
 async function openMembers(){
   let members;
   try{
@@ -1333,7 +1371,7 @@ async function openMembers(){
       const del=document.createElement('button'); del.textContent='삭제';
       del.setAttribute('aria-label',m.nickname+' 삭제');
       del.addEventListener('click',async()=>{
-        if(!confirm(`'${m.nickname}' 회원을 삭제할까요?\n계정이 지워지며 되돌릴 수 없습니다.\n만든 산행과 지정된 좌석은 그대로 남습니다.`)) return;
+        if(!confirm(`'${m.nickname}' 회원을 삭제할까요?\n계정이 지워지며 되돌릴 수 없습니다.\n모든 산행에서 이 회원의 좌석이 취소되고, 만든 산행은 그대로 남습니다.`)) return;
         del.disabled=true;
         try{
           const r=await fetch(`/api/members/${m.id}`,{method:'DELETE'});

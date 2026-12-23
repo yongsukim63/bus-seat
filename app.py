@@ -337,17 +337,60 @@ def put_role(member_id):
     return "", 204
 
 
+def remove_member(session, member):
+    """회원 계정을 지우고 모든 산행에서 좌석을 취소한다(명단에서도 삭제). seat_lock을 잡고 호출한다.
+
+    만든 산행은 다른 탑승자가 있으므로 그대로 둔다."""
+    for trip in session.scalars(select(Trip).order_by(Trip.id).with_for_update()).all():
+        rows = trip_passengers(session, trip)
+        kept = [p for p in rows if nickname_of(p.name) != member.nickname]
+        if len(kept) == len(rows):
+            continue
+        for p in rows:
+            if p not in kept:
+                session.delete(p)
+        session.flush()
+        for i, p in enumerate(kept):  # 순번이 겹치지 않도록 앞에서부터 당긴다
+            p.position = i
+            session.flush()
+    session.delete(member)
+
+
+@app.delete("/api/me")
+def withdraw():
+    """회원 탈퇴. 본인 확인을 위해 비밀번호를 다시 받는다. 되돌릴 수 없다."""
+    password = json_object().get("password")
+    if not isinstance(password, str) or len(password) > MAX_PASSWORD:
+        abort(400)
+    limit_login(g.member.id)
+    if not check_password_hash(g.member.password_hash, password):
+        abort(403)
+    with login_lock:
+        login_attempts.pop(g.member.id, None)
+    with seat_lock, Session(engine) as session, session.begin():
+        member = session.get(Member, g.member.id)
+        if member is None:
+            abort(401)
+        # 관리자가 한 명도 남지 않는 일을 막는다
+        if member.role == ADMIN and session.scalar(
+                select(func.count(Member.id)).where(Member.role == ADMIN)) == 1:
+            abort(409)
+        remove_member(session, member)
+    login_session.clear()
+    return "", 204
+
+
 @app.delete("/api/members/<int:member_id>")
 def delete_member(member_id):
-    """회원 계정을 지운다. 되돌릴 수 없다. 만든 산행과 탑승자 명단의 이름·좌석은 그대로 둔다."""
+    """관리자가 회원을 삭제한다. 탈퇴와 똑같이 처리하며 되돌릴 수 없다."""
     # 관리자가 한 명도 남지 않는 일을 막기 위해 자기 계정은 삭제할 수 없다
     if g.member.role != ADMIN or member_id == g.member.id:
         abort(403)
-    with Session(engine) as session, session.begin():
+    with seat_lock, Session(engine) as session, session.begin():
         member = session.get(Member, member_id)
         if member is None:
             abort(404)
-        session.delete(member)
+        remove_member(session, member)
     return "", 204
 
 
@@ -576,6 +619,8 @@ def put_my_seat():
     if "/" in stop or len(stop) > MAX_STOP:
         abort(400)
     with seat_lock, Session(engine) as session:
+        if session.get(Member, g.member.id) is None:  # 요청을 처리하는 사이에 탈퇴함
+            abort(401)
         trip = find_trip(session, title, lock=True)
         if trip is None:
             abort(404)
