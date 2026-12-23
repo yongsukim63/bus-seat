@@ -523,7 +523,8 @@ let me = null;          // 로그인한 회원
 let stops = null;       // 이 산행의 탑승지 목록 (입장 전 null, 빈 목록이면 직접 입력)
 let editingStops = false; // 대장·관리자가 탑승지를 추가·삭제하는 중
 let chosenStop = '';    // 아직 명단에 없는 회원이 미리 고른 탑승지
-let isTripLeader = false; // 내가 이 산행의 대장인지 (대장은 항상 명단 1번)
+let tripLeader = '';      // 이 산행의 대장 닉네임
+let isTripLeader = false; // 내가 이 산행의 대장인지 (좌석을 지정하면 명단 1번으로 등록된다)
 let canManage = false;  // 이 산행의 탑승자 추가·삭제·초기화 권한 (서버에서도 검사)
 let seatsRev = null;    // 마지막으로 받은 명단의 상태값 (서버가 저장 충돌을 가려내는 데 사용)
 let lastSave = 0; // 저장 후 폴링 덮어쓰기 방지
@@ -569,7 +570,15 @@ async function loadDB() {
     const res = await fetch(apiUrl('seats', currentTrip));
     if(!res.ok) return;
     const d = await res.json();
-    if(d && Array.isArray(d.names)){ names=d.names; seatMap=d.seatMap||{}; seatsRev=d.rev; setStops(d.stops); }
+    if(d && Array.isArray(d.names)){
+      const nick=n=>n.name.split('/')[0].trim(), before=activeIdx!==null&&names[activeIdx] ? nick(names[activeIdx]) : null;
+      names=d.names; seatMap=d.seatMap||{}; seatsRev=d.rev; setStops(d.stops);
+      if(activeIdx!==null) { // 순번이 밀렸을 수 있으므로 선택한 사람을 다시 찾는다
+        const i=names.findIndex(n=>nick(n)===before);
+        activeIdx=i<0?null:i; pendingSeat=i<0?null:names[i].seatNum||null;
+        if(i<0) document.getElementById('confirmBtn').style.display='none';
+      }
+    }
   } catch(e) { console.error('로드 실패', e); }
 }
 
@@ -594,23 +603,15 @@ function startPolling() {
       if(pollBlocked()) return;
       if(d && Array.isArray(d.names)){
         names=d.names; seatMap=d.seatMap||{}; seatsRev=d.rev; setStops(d.stops);
-        if(activeIdx!==null) pendingSeat=names[activeIdx].seatNum||null;
         renderBus(); renderNames(); updateInfo();
       }
     } catch(e) {}
   }, 3000);
 }
 
-// 산행대장 본인을 선택 상태로 만든다 (좌석을 누르면 바로 지정·변경)
-function selectSelf() {
-  if(!isTripLeader || !names[0]) return;
-  activeIdx=0; pendingSeat=names[0].seatNum||null;
-  document.getElementById('confirmBtn').style.display='block';
-}
-
-// 선택 중에는 갱신을 멈춘다. 단, 대장 본인은 항상 1번이라 선택 중에도 갱신해도 안전하다
+// 선택하거나 삭제를 확인하는 중에는 순번이 바뀌지 않도록 갱신을 멈춘다
 function pollBlocked() {
-  return (activeIdx !== null && !(isTripLeader && activeIdx === 0)) || Date.now() - lastSave < 5000;
+  return activeIdx !== null || _pendingDeleteIdx !== null || Date.now() - lastSave < 5000;
 }
 
 function saveLocal() { saveDB(); }
@@ -622,8 +623,11 @@ function addName() {
   const stop = document.getElementById('stopSelect').value;
   if(stop && !v.includes('/')) v += '/' + stop;
   const nick=s=>s.split('/')[0].trim();
-  if(names[0] && nick(v)===nick(names[0].name)) names[0].name=v; // 대장은 중복 추가하지 않고 탑승지만 바꾼다
-  else names.push({name:v, seatNum:null, confirmed:false});
+  if(nick(v)===nick(tripLeader)) {
+    showToast(isTripLeader ? '빈 좌석을 눌러 본인을 등록하세요.' : '산행대장은 본인이 좌석을 지정하면 등록됩니다.');
+    return;
+  }
+  names.push({name:v, seatNum:null, confirmed:false});
   inp.value=''; inp.focus();
   saveLocal(); renderNames(); renderBus(); updateInfo();
 }
@@ -727,7 +731,7 @@ async function chooseStop(stop) {
   const i=stopTarget();
   if(i<0) {
     chosenStop=stop; showStopRoute(); updateInfo();
-    if(canManage) document.getElementById('stopSelect').value=stop;
+    if(canManage && !isTripLeader) document.getElementById('stopSelect').value=stop;
     else showToast(`${stop} 선택. 이제 빈 좌석을 누르세요.`);
     return;
   }
@@ -816,9 +820,10 @@ async function chooseMySeat(seatNum) {
     if(stop === null) return;
     body.stop = stop;
   } else if(i < 0) {
-    const stop = prompt(`${seatNum}번 좌석으로 등록합니다. 탑승지를 입력하세요. (없으면 비워 두세요)`);
+    const stop = prompt(`${seatNum}번 좌석으로 등록합니다. 탑승지를 입력하세요.`);
     if(stop === null) return;
     body.stop = stop.replace(/\//g,' ').trim().slice(0,20);
+    if(!body.stop) { showToast('탑승지를 입력해야 등록됩니다.'); return; }
   } else {
     const now = names[i].seatNum;
     if(!confirm(now ? `내 좌석을 ${now}번에서 ${seatNum}번으로 바꿀까요?` : `${seatNum}번을 내 좌석으로 지정할까요?`)) return;
@@ -835,7 +840,7 @@ async function chooseMySeat(seatNum) {
 }
 
 function selectPerson(i) {
-  if(!canManage && i === myIndex()) { showToast('바꾸려면 원하는 빈 좌석을 누르세요.'); return; }
+  if((!canManage || isTripLeader) && i === myIndex()) { showToast('바꾸려면 원하는 빈 좌석을 누르세요.'); return; }
   if(allConfirmed() || canManage) {
     // 전원 완료 모드 또는 산행대장·관리자: 순서와 관계없이 선택 가능
     if(activeIdx === i) {
@@ -902,11 +907,9 @@ function confirmSeat() {
 }
 
 function resetAll() {
-  if(confirm('산행대장을 제외한 탑승자와 모든 좌석 지정을 초기화할까요?')) {
-    names=names.slice(0,1).map(n=>({...n, seatNum:null, confirmed:false}));
-    seatMap={}; activeIdx=null; pendingSeat=null;
+  if(confirm('탑승자 명단과 좌석 지정을 모두 초기화할까요?')) {
+    names=[]; seatMap={}; activeIdx=null; pendingSeat=null;
     document.getElementById('confirmBtn').style.display='none';
-    selectSelf();
     saveLocal(); renderNames(); renderBus(); updateInfo();
   }
 }
@@ -915,18 +918,13 @@ function updateInfo(msg) {
   const info=document.getElementById('infoBar');
   if(msg) { info.textContent=msg; return; }
   const total=names.length;
-  if(total===0) { info.textContent=canManage?'탑승자를 추가하고 이름을 선택하세요.':'아직 등록된 탑승자가 없습니다. 산행대장에게 문의하세요.'; return; }
+  const selfService=currentTrip && (!canManage || isTripLeader); // 빈 좌석을 누르면 본인이 등록되는 사람
+  if(total===0 && !selfService) { info.textContent='탑승자를 추가하고 이름을 선택하세요.'; return; }
   const confirmed=names.filter(n=>n.confirmed).length;
-  if(activeIdx===0 && isTripLeader) {
-    const seat=names[0].seatNum;
-    if(stops.length && !stopOf(0)) { info.textContent='먼저 탑승지를 누른 뒤 좌석을 고르세요.'; return; }
-    info.textContent=seat ? `내 좌석: ${seat}번. 바꾸려면 다른 좌석을 누른 뒤 완료를 누르세요.` : '내 좌석을 고른 뒤 완료를 누르세요.';
-    return;
-  }
   if(activeIdx!==null) {
     info.textContent=names[activeIdx].name+' 님 좌석 선택 중...'; return;
   }
-  if(currentTrip && !canManage) {
+  if(selfService) {
     const mine=names[myIndex()];
     if(stops.length && !(mine ? stopOf(myIndex()) : chosenStop)) { info.textContent='탑승지를 고르고 빈 좌석을 누르세요.'; return; }
     info.textContent=mine&&mine.seatNum ? `내 좌석: ${mine.seatNum}번. 바꾸려면 다른 빈 좌석을 누르세요.` : '앉을 빈 좌석을 누르면 내 좌석으로 지정됩니다.';
@@ -990,7 +988,7 @@ function renderNames() {
     const delBtn=document.createElement('button');
     delBtn.className='del-btn'; delBtn.textContent='✕';
     delBtn.addEventListener('click',(e)=>deleteName(i,e));
-    if(canManage && i>0) div.appendChild(delBtn); // 1번은 산행대장이므로 삭제 불가
+    if(canManage) div.appendChild(delBtn);
     div.addEventListener('click',()=>selectPerson(i));
     list.appendChild(div);
   });
@@ -1075,7 +1073,7 @@ function renderBus() {
     g.addEventListener('click',()=>{
       if(activeIdx!==null) selectSeat(seat.num);
       else if(hasOwner) selectPerson(ownerIdx);
-      else if(!canManage) chooseMySeat(seat.num);
+      else if(!canManage || isTripLeader) chooseMySeat(seat.num);
     });
     svg.appendChild(g);
   });
@@ -1197,9 +1195,9 @@ async function enterBusApp(){
   canManage=meta.canManage;
   for(const id of ['nameInputRow','resetBtn']) document.getElementById(id).style.display=canManage?'':'none';
   setStops(meta.stops);
+  tripLeader=meta.leader;
   isTripLeader=canManage && me.nickname===meta.leader;
   await loadDB();
-  selectSelf();
   document.getElementById('setupScreen').style.display='none';
   document.getElementById('appScreen').style.display='flex';
   updateHeader(meta); showLeaderContact(meta);

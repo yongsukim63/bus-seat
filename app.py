@@ -104,7 +104,7 @@ def has_stop(name):
 
 
 def put_leaders_first():
-    """산행대장은 항상 1번 탑승자다. 이전 버전에서 만든 산행의 명단을 여기에 맞춘다."""
+    """명단에 있는 산행대장은 항상 1번이다. 이전 버전에서 만든 산행의 명단을 여기에 맞춘다."""
     with Session(engine) as session, session.begin():
         for trip in session.scalars(select(Trip)).all():
             rows = [
@@ -114,9 +114,9 @@ def put_leaders_first():
             ]
             leader = nickname_of(trip.leader)
             index = next((i for i, r in enumerate(rows) if nickname_of(r["name"]) == leader), None)
-            if index == 0:
+            if not index:  # 명단에 없거나 이미 1번
                 continue
-            first = {"name": trip.leader} if index is None else rows.pop(index)
+            first = rows.pop(index)
             session.execute(delete(Passenger).where(Passenger.trip_id == trip.id))
             session.add_all(
                 Passenger(trip_id=trip.id, position=i, **r) for i, r in enumerate([first, *rows]))
@@ -364,7 +364,9 @@ def get_meta():
 
 @app.put("/api/meta")
 def create_meta():
-    """산행을 새로 만든다. 만든 사람이 산행대장 겸 첫 탑승자가 된다. 이미 있으면 바꾸지 않고 기존 정보를 돌려준다."""
+    """산행을 새로 만든다. 만든 사람이 산행대장이 된다.
+
+    산행대장도 탑승지와 좌석을 정해야(put_my_seat) 탑승자로 등록된다. 이미 있으면 바꾸지 않고 기존 정보를 돌려준다."""
     if g.member.role not in (ADMIN, LEADER):
         abort(403)
     title = trip_title()
@@ -380,8 +382,6 @@ def create_meta():
                         stops=stops)
             session.add(trip)
             try:
-                session.flush()  # trip.id를 받는다
-                session.add(Passenger(trip_id=trip.id, position=0, name=trip.leader))
                 session.commit()
             except IntegrityError:  # 다른 사람이 동시에 같은 산행을 만든 경우
                 session.rollback()
@@ -504,8 +504,8 @@ def put_seats():
             if any(p["seat_num"] and not has_stop(p["name"]) and (p["name"], p["seat_num"]) not in kept
                    for p in passengers):
                 abort(400)
-        # 산행대장은 항상 1번 탑승자다
-        if not passengers or nickname_of(passengers[0]["name"]) != nickname_of(trip.leader):
+        # 산행대장이 명단에 있으면 항상 1번이다
+        if any(nickname_of(p["name"]) == nickname_of(trip.leader) for p in passengers[1:]):
             abort(409)
         if not can_manage(trip):
             # 탑승자 명단은 바꿀 수 없고 좌석만 지정할 수 있다
@@ -521,6 +521,8 @@ def put_seats():
 @app.put("/api/my-seat")
 def put_my_seat():
     """로그인한 회원 본인의 좌석을 지정하거나 바꾼다. 명단에 없으면 맨 뒤에 추가한다.
+
+    명단에 추가하려면 탑승지가 꼭 있어야 한다. 산행대장은 맨 앞(1번)에 추가한다.
 
     탑승지 목록이 있는 산행이면 stop은 목록 중 하나여야 하고, 이미 명단에 있으면 탑승지도 바꾼다.
     """
@@ -547,10 +549,16 @@ def put_my_seat():
         if mine is None:
             if len(rows) >= MAX_PASSENGERS:
                 abort(409)
-            mine = Passenger(trip_id=trip.id, position=len(rows), name=g.member.nickname)
+            if not stop:
+                abort(400)
+            position = len(rows)
+            if g.member.nickname == nickname_of(trip.leader):
+                position = 0
+                for p in reversed(rows):  # 순번이 겹치지 않도록 뒤에서부터 한 칸씩 민다
+                    p.position += 1
+                    session.flush()
+            mine = Passenger(trip_id=trip.id, position=position, name=f"{g.member.nickname}/{stop}")
             session.add(mine)
-            if stop:
-                mine.name = f"{g.member.nickname}/{stop}"
         elif trip.stops:
             mine.name = f"{g.member.nickname}/{stop}"
         mine.seat_num, mine.confirmed = seat, True
