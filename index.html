@@ -45,6 +45,11 @@
     border-radius:7px;font-size:18px;font-family:inherit;
     outline:none;color:var(--gray-900);background:var(--gray-50);transition:border-color .2s;
   }
+  .name-input-row input{min-width:0;}
+  #stopSelect{
+    max-width:35%;padding:0 6px;border:1.5px solid var(--gray-200);border-radius:7px;
+    font:inherit;font-size:16px;background:#fff;color:var(--gray-900);
+  }
   .name-input-row input:focus{border-color:var(--green);background:#fff;}
   .add-btn{
     padding:10px 16px;border:none;border-radius:7px;
@@ -73,6 +78,24 @@
   .seat-info-pill{font-size:14px;opacity:.8;white-space:nowrap;}
   .phone-text{font-size:.85em;white-space:nowrap;}
   #leaderContact{flex-shrink:0;font-size:17px;font-weight:700;color:var(--green-dark);padding:10px 14px;}
+  #stopRoute{flex-shrink:0;padding:10px 14px;font-size:16px;}
+  #stopRoute ol{list-style:none;display:flex;flex-wrap:wrap;gap:6px 4px;max-height:5.2em;overflow-y:auto;}
+  #stopRoute li{display:flex;align-items:center;}
+  #stopRoute li button{
+    display:flex;align-items:center;gap:5px;padding:5px 10px 5px 6px;border-radius:1.5em;cursor:pointer;
+    border:1.5px solid var(--gray-200);background:#fff;font:inherit;font-weight:600;color:var(--gray-700);
+  }
+  #stopRoute li button[aria-pressed=true]{border-color:var(--green);background:#e8f5f0;color:var(--green-dark);}
+  #stopAddForm{display:flex;gap:6px;margin-top:8px;}
+  #stopAddForm[hidden]{display:none;}
+  #stopAddForm input{flex:1;min-width:0;padding:8px 10px;border:1.5px solid var(--gray-200);border-radius:7px;font:inherit;}
+  #stopAddForm button{padding:8px 14px;border:none;border-radius:7px;background:var(--green);color:#fff;font:inherit;font-weight:700;cursor:pointer;}
+  .stop-head{display:flex;align-items:center;justify-content:space-between;font-size:15px;font-weight:700;color:var(--gray-500);}
+  #stopRoute li:not(:last-child)::after{content:'→';color:var(--gray-400);margin:0 2px;}
+  #stopRoute b{
+    min-width:1.5em;height:1.5em;border-radius:1em;background:var(--green);color:#fff;
+    font-size:.8em;display:flex;align-items:center;justify-content:center;
+  }
   #leaderContact a{color:inherit;white-space:nowrap;}
   .call-btn{text-decoration:none;padding:0 6px;flex-shrink:0;}
   .call-btn + .del-btn{margin-left:0;}
@@ -121,7 +144,9 @@
   @media (max-width:900px) and (orientation:landscape) {
     body{height:100vh;overflow:hidden;}
     .main-layout{padding:6px;gap:6px;}
-    .left-panel{flex:0 0 42vw;}
+    .left-panel{flex:0 0 42vw;overflow-y:auto;}
+    .left-panel > .card{flex:none !important;} /* 화면이 낮으므로 칸을 줄이지 않고 전체를 스크롤 */
+    .name-list-wrap{flex:none;overflow:visible;}
     .card{padding:8px;}
     .card-title{font-size:3vw;margin-bottom:6px;}
     .name-input-row input{font-size:3.2vw;padding:6px 8px;}
@@ -225,6 +250,7 @@
 .member-row div{flex:1;min-width:0;overflow-wrap:anywhere;}
 .member-row small{display:block;color:var(--gray-500);}
 .member-row select{padding:8px;border-radius:8px;border:1.5px solid var(--gray-200);font:inherit;background:#fff;}
+#stopsInput{margin-top:14px;}
 #seatCountInput{background:#fff;color:var(--gray-900);font-family:inherit;}
 .setup-btn{
   width:100%;
@@ -265,13 +291,18 @@
 
 
 /* ── 삭제 확인 모달 ── */
-#deleteModal{
+#deleteModal,#stopModal{
   display:none;
   position:fixed;inset:0;z-index:10000;
   background:rgba(0,0,0,.45);
   align-items:center;justify-content:center;
 }
-#deleteModal.show{display:flex;}
+#deleteModal.show,#stopModal.show{display:flex;}
+#stopModal select{
+  width:100%;padding:12px;margin-bottom:16px;border-radius:8px;border:1.5px solid var(--gray-200);
+  font:inherit;font-size:17px;background:#fff;color:var(--gray-900);
+}
+.btn-ok{background:var(--green);color:#fff;}
 .delete-box{
   background:#fff;border-radius:14px;
   padding:24px 22px 18px;
@@ -331,6 +362,18 @@
   </div>
 </div>
 
+<!-- 탑승지 선택 모달 -->
+<div id="stopModal">
+  <form class="delete-box" id="stopForm">
+    <p id="stopMsg"></p>
+    <select id="myStop" aria-label="탑승지" required></select>
+    <div class="delete-actions">
+      <button class="btn-ok">지정</button>
+      <button class="btn-cancel-del" type="button" id="btnCancelStop">취소</button>
+    </div>
+  </form>
+</div>
+
 <div id="setupScreen">
   <div class="setup-box">
     <img class="setup-logo" src="" id="setupLogo">
@@ -357,6 +400,7 @@
         <option value="44">44인승 버스</option>
         <option value="45">45인승 버스</option>
       </select>
+      <input class="setup-input" id="stopsInput" placeholder="탑승지 순서대로 (예: 사당, 양재)" aria-label="탑승지 목록, 탑승 순서대로 쉼표로 구분">
     </div>
     <div id="leaderOld" style="display:none;width:100%;padding:13px 18px;
       border-radius:16px;background:#e8f5f0;border:2px solid #1D9E75;
@@ -375,10 +419,19 @@
   <div class="main-layout">
     <div class="left-panel">
       <div class="card" id="leaderContact" style="display:none"></div>
+      <div class="card" id="stopRoute" style="display:none">
+        <div class="stop-head"><span>🚏 탑승지</span><button class="link-btn" id="editStopsBtn" onclick="toggleStopEdit()">추가·삭제</button></div>
+        <ol aria-label="탑승지 순서"></ol>
+        <form id="stopAddForm" hidden>
+          <input id="stopAddInput" maxlength="20" placeholder="추가할 탑승지" aria-label="추가할 탑승지">
+          <button>추가</button>
+        </form>
+      </div>
       <div class="card" style="flex:1;display:flex;flex-direction:column;min-height:0;">
         <div class="card-title">👥 탑승자 명단</div>
         <div class="name-input-row" id="nameInputRow">
-          <input id="nameInput" type="text" placeholder="닉네임/탑승지 입력" maxlength="16"/>
+          <input id="nameInput" type="text" placeholder="닉네임/탑승지 입력" maxlength="41"/>
+          <select id="stopSelect" aria-label="탑승지"></select>
           <button class="add-btn" onclick="addName()">＋</button>
         </div>
         <div class="name-list-wrap">
@@ -448,6 +501,9 @@ let layout=buildLayout(DEFAULT_SEAT_COUNT);
 let names=[], seatMap={}, activeIdx=null, pendingSeat=null;
 let currentTrip = null;
 let me = null;          // 로그인한 회원
+let stops = null;       // 이 산행의 탑승지 목록 (입장 전 null, 빈 목록이면 직접 입력)
+let editingStops = false; // 대장·관리자가 탑승지를 추가·삭제하는 중
+let chosenStop = '';    // 아직 명단에 없는 회원이 미리 고른 탑승지
 let isTripLeader = false; // 내가 이 산행의 대장인지 (대장은 항상 명단 1번)
 let canManage = false;  // 이 산행의 탑승자 추가·삭제·초기화 권한 (서버에서도 검사)
 let seatsRev = null;    // 마지막으로 받은 명단의 상태값 (서버가 저장 충돌을 가려내는 데 사용)
@@ -494,7 +550,7 @@ async function loadDB() {
     const res = await fetch(apiUrl('seats', currentTrip));
     if(!res.ok) return;
     const d = await res.json();
-    if(d && Array.isArray(d.names)){ names=d.names; seatMap=d.seatMap||{}; seatsRev=d.rev; }
+    if(d && Array.isArray(d.names)){ names=d.names; seatMap=d.seatMap||{}; seatsRev=d.rev; setStops(d.stops); }
   } catch(e) { console.error('로드 실패', e); }
 }
 
@@ -513,7 +569,7 @@ function startPolling() {
       // 응답을 기다리는 동안 선택이나 저장이 시작됐으면 오래된 응답을 버린다
       if(pollBlocked()) return;
       if(d && Array.isArray(d.names)){
-        names=d.names; seatMap=d.seatMap||{}; seatsRev=d.rev;
+        names=d.names; seatMap=d.seatMap||{}; seatsRev=d.rev; setStops(d.stops);
         if(activeIdx!==null) pendingSeat=names[activeIdx].seatNum||null;
         renderBus(); renderNames(); updateInfo();
       }
@@ -537,8 +593,10 @@ function saveLocal() { saveDB(); }
 
 function addName() {
   const inp = document.getElementById('nameInput');
-  const v = inp.value.trim();
+  let v = inp.value.trim();
   if(!v) return;
+  const stop = document.getElementById('stopSelect').value;
+  if(stop && !v.includes('/')) v += '/' + stop;
   const nick=s=>s.split('/')[0].trim();
   if(names[0] && nick(v)===nick(names[0].name)) names[0].name=v; // 대장은 중복 추가하지 않고 탑승지만 바꾼다
   else names.push({name:v, seatNum:null, confirmed:false});
@@ -591,10 +649,149 @@ function myIndex() {
   return me ? names.findIndex(n => n.name.split('/')[0].trim() === me.nickname) : -1;
 }
 
+function fillStops(select, label) {
+  select.replaceChildren(new Option(label, ''), ...stops.map((s, i) => new Option(`${i+1}. ${s}`, s)));
+}
+
+// 탑승지를 산행을 만들 때 입력한 순서대로 표시
+function stopOf(i) { return names[i] ? (names[i].name.split('/')[1]||'').trim() : ''; }
+
+// 탑승지를 누를 때의 대상: 대장·관리자가 선택한 탑승자, 없으면 본인 (-1: 명단에 없음)
+function stopTarget() { return canManage && activeIdx!==null ? activeIdx : myIndex(); }
+
+function showStopRoute() {
+  if(!stops) return; // 입장 전
+  const box=document.getElementById('stopRoute'), target=stopTarget();
+  const current=target<0 ? chosenStop : stopOf(target);
+  // 내용이 같으면 다시 그리지 않는다 (누르는 도중에 버튼이 바뀌지 않도록)
+  const key=JSON.stringify([stops,current,canManage,editingStops]);
+  if(box.dataset.key===key) return;
+  box.dataset.key=key;
+  box.style.display=currentTrip&&(stops.length||canManage)?'':'none';
+  document.getElementById('editStopsBtn').style.display=canManage?'':'none';
+  document.getElementById('editStopsBtn').textContent=editingStops?'완료':'추가·삭제';
+  document.getElementById('stopAddForm').hidden=!editingStops;
+  box.querySelector('ol').replaceChildren(...stops.map((s, i) => {
+    const li=document.createElement('li'), btn=document.createElement('button'), no=document.createElement('b');
+    no.textContent=i+1; btn.append(no, s);
+    if(editingStops) {
+      btn.append(' ✕'); btn.setAttribute('aria-label', s+' 삭제');
+      btn.addEventListener('click', ()=>deleteStop(s));
+    } else {
+      btn.setAttribute('aria-pressed', s===current);
+      btn.addEventListener('click', ()=>chooseStop(s));
+    }
+    li.append(btn);
+    return li;
+  }));
+}
+
+// 탑승지 목록이 바뀌었을 때 화면에 반영
+function setStops(list) {
+  if(JSON.stringify(list)===JSON.stringify(stops)) return;
+  stops=list;
+  if(!stops.includes(chosenStop)) chosenStop='';
+  const select=document.getElementById('stopSelect'), before=select.value;
+  fillStops(select,'탑승지');
+  select.value=stops.includes(before)?before:'';
+  select.style.display=stops.length?'':'none';
+  document.getElementById('nameInput').placeholder=stops.length?'닉네임 입력':'닉네임/탑승지 입력';
+}
+
+// 탑승지를 눌러 선택·변경
+async function chooseStop(stop) {
+  const i=stopTarget();
+  if(i<0) {
+    chosenStop=stop; showStopRoute(); updateInfo();
+    if(canManage) document.getElementById('stopSelect').value=stop;
+    else showToast(`${stop} 선택. 이제 빈 좌석을 누르세요.`);
+    return;
+  }
+  if(stopOf(i)===stop) return;
+  if(i!==myIndex()) { // 대장·관리자가 다른 탑승자를 선택함: 회원이면 본인만 바꿀 수 있다
+    if(names[i].phone===undefined) { // 방금 추가해서 회원인지 아직 모름
+      const name=names[i].name;
+      await saveQueue; await loadDB(); renderNames(); renderBus();
+      if(!names[i] || names[i].name!==name) return;
+    }
+    if(names[i].phone!==null) { showToast('회원의 탑승지는 본인만 바꿀 수 있습니다.'); return; }
+    names[i].name=names[i].name.split('/')[0].trim()+'/'+stop;
+    saveLocal(); renderNames(); renderBus(); updateInfo();
+    return;
+  }
+  await saveQueue;
+  try {
+    const res=await sendJson('PUT', apiUrl('my-stop', currentTrip), {stop});
+    if(res.status===401){ location.reload(); return; }
+    if(res.status===400||res.status===409) showToast('명단이나 탑승지 목록이 바뀌었습니다. 다시 골라 주세요.');
+    else if(!res.ok) throw new Error('HTTP '+res.status);
+    else showToast(`탑승지를 ${stop}(으)로 정했습니다.`);
+  } catch(e) { console.error('저장 실패', e); showToast('저장하지 못했습니다. 연결을 확인해 주세요.'); return; }
+  await loadDB(); renderNames(); renderBus(); updateInfo();
+}
+
+// 쉼표로 구분한 입력을 목록으로 바꾼다. 잘못된 입력이면 알리고 null
+function parseStops(value) {
+  const list=[...new Set(value.split(/[,，、]/).map(s=>s.trim()).filter(Boolean))];
+  if(list.length>20||list.some(s=>s.length>20||s.includes('/'))){
+    alert("탑승지는 20개까지, 각각 20자 이내로 입력해 주세요. '/'는 쓸 수 없습니다."); return null;
+  }
+  return list;
+}
+
+// 대장·관리자: 탑승지 추가·삭제
+function toggleStopEdit() { editingStops=!editingStops; showStopRoute(); }
+
+async function saveStops(list) {
+  try {
+    const res=await sendJson('PUT', apiUrl('stops', currentTrip), {stops:list});
+    if(res.status===401){ location.reload(); return false; }
+    if(!res.ok) throw new Error('HTTP '+res.status);
+  } catch(e) { console.error('저장 실패', e); showToast('저장하지 못했습니다. 연결을 확인해 주세요.'); return false; }
+  setStops(list); showStopRoute(); updateInfo();
+  return true;
+}
+
+async function deleteStop(stop) {
+  const count=names.filter((n,i)=>stopOf(i)===stop).length;
+  if(!confirm(`탑승지 '${stop}'을(를) 삭제할까요?`+(count ? `\n이미 선택한 ${count}명의 탑승지는 그대로 남습니다.` : ''))) return;
+  await saveStops(stops.filter(s=>s!==stop));
+}
+
+document.getElementById('stopAddForm').addEventListener('submit', async e=>{
+  e.preventDefault();
+  const input=document.getElementById('stopAddInput');
+  const added=parseStops(input.value);
+  if(!added || !added.length) return;
+  const list=[...new Set([...stops, ...added])];
+  if(list.length>20) { alert('탑승지는 20개까지 추가할 수 있습니다.'); return; }
+  if(await saveStops(list)) input.value='';
+});
+
+// 탑승지를 고르게 한다. 취소하면 null
+function askStop(message, current) {
+  const modal=document.getElementById('stopModal'), select=document.getElementById('myStop');
+  document.getElementById('stopMsg').textContent=message;
+  fillStops(select, '탑승지 선택');
+  select.value=stops.includes(current) ? current : '';
+  modal.classList.add('show');
+  return new Promise(resolve => {
+    const close=value=>{ modal.classList.remove('show'); resolve(value); };
+    document.getElementById('stopForm').onsubmit=e=>{ e.preventDefault(); close(select.value); };
+    document.getElementById('btnCancelStop').onclick=()=>close(null);
+  });
+}
+
 // 회원이 빈 좌석을 누르면 본인 좌석으로 지정·변경. 명단에 없으면 추가된다
 async function chooseMySeat(seatNum) {
   const i = myIndex(), body = {seatNum};
-  if(i < 0) {
+  if(stops.length) {
+    const now = i < 0 ? null : names[i].seatNum;
+    const stop = await askStop(now ? `내 좌석을 ${now}번에서 ${seatNum}번으로 바꿉니다.` : `${seatNum}번을 내 좌석으로 지정합니다.`,
+      i < 0 ? chosenStop : stopOf(i));
+    if(stop === null) return;
+    body.stop = stop;
+  } else if(i < 0) {
     const stop = prompt(`${seatNum}번 좌석으로 등록합니다. 탑승지를 입력하세요. (없으면 비워 두세요)`);
     if(stop === null) return;
     body.stop = stop.replace(/\//g,' ').trim().slice(0,20);
@@ -605,7 +802,8 @@ async function chooseMySeat(seatNum) {
   try {
     const res = await sendJson('PUT', apiUrl('my-seat', currentTrip), body);
     if(res.status===401){ location.reload(); return; }
-    if(res.status===409) showToast('방금 다른 분이 지정한 좌석입니다. 다른 좌석을 골라 주세요.');
+    if(res.status===400) showToast('탑승지 목록이 바뀌었습니다. 다시 골라 주세요.');
+    else if(res.status===409) showToast('방금 다른 분이 지정한 좌석입니다. 다른 좌석을 골라 주세요.');
     else if(!res.ok) throw new Error('HTTP '+res.status);
     else showToast(`${seatNum}번 좌석으로 지정했습니다.`);
   } catch(e) { console.error('저장 실패', e); showToast('저장하지 못했습니다. 연결을 확인해 주세요.'); return; }
@@ -651,6 +849,7 @@ function selectPerson(i) {
 
 function selectSeat(seatNum) {
   if(activeIdx===null) return;
+  if(stops.length && !stopOf(activeIdx)) { showToast('탑승지를 먼저 정해야 좌석을 지정할 수 있습니다.'); return; }
   const owner=seatMap[seatNum];
   // 전원 완료 모드: 빈 자리만 선택 가능 (다른 사람 자리는 이동 불가)
   if(allConfirmed()) {
@@ -696,6 +895,7 @@ function updateInfo(msg) {
   const confirmed=names.filter(n=>n.confirmed).length;
   if(activeIdx===0 && isTripLeader) {
     const seat=names[0].seatNum;
+    if(stops.length && !stopOf(0)) { info.textContent='먼저 탑승지를 누른 뒤 좌석을 고르세요.'; return; }
     info.textContent=seat ? `내 좌석: ${seat}번. 바꾸려면 다른 좌석을 누른 뒤 완료를 누르세요.` : '내 좌석을 고른 뒤 완료를 누르세요.';
     return;
   }
@@ -704,6 +904,7 @@ function updateInfo(msg) {
   }
   if(currentTrip && !canManage) {
     const mine=names[myIndex()];
+    if(stops.length && !(mine ? stopOf(myIndex()) : chosenStop)) { info.textContent='탑승지를 고르고 빈 좌석을 누르세요.'; return; }
     info.textContent=mine&&mine.seatNum ? `내 좌석: ${mine.seatNum}번. 바꾸려면 다른 빈 좌석을 누르세요.` : '앉을 빈 좌석을 누르면 내 좌석으로 지정됩니다.';
     return;
   }
@@ -714,6 +915,7 @@ function updateInfo(msg) {
 function formatPhone(p) { return p.replace(/^(\d{3})(\d{3,4})(\d{4})$/,'$1-$2-$3'); }
 
 function renderNames() {
+  showStopRoute();
   const list=document.getElementById('nameList');
   list.innerHTML='';
   const nextIdx=names.findIndex(n=>!n.confirmed);
@@ -942,8 +1144,10 @@ async function enterBusApp(){
   if(!meta){
     // 신규 산행 → 산행대장·관리자만 개설 가능 (개설한 사람이 산행대장)
     if(!canCreateTrip()){ alert('없는 산행입니다. 산행제목을 확인해 주세요.'); return; }
-    if(!confirm(`'${tripVal}' 산행을 새로 만들까요?`)) return;
-    meta={seatCount:Number(document.getElementById('seatCountInput').value)};
+    const stopList=parseStops(document.getElementById('stopsInput').value);
+    if(!stopList) return;
+    if(!confirm(`'${tripVal}' 산행을 새로 만들까요?\n탑승지: ${stopList.join(' → ')||'목록 없음'}`)) return;
+    meta={seatCount:Number(document.getElementById('seatCountInput').value),stops:stopList};
     try{
       const r=await fetch(apiUrl('meta', tripVal),{
         method:'PUT',headers:{'Content-Type':'application/json'},
@@ -961,6 +1165,7 @@ async function enterBusApp(){
   currentTrip=tripVal;
   canManage=meta.canManage;
   for(const id of ['nameInputRow','resetBtn']) document.getElementById(id).style.display=canManage?'':'none';
+  setStops(meta.stops);
   isTripLeader=canManage && me.nickname===meta.leader;
   await loadDB();
   selectSelf();
