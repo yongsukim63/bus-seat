@@ -27,7 +27,12 @@
     display:flex;align-items:center;justify-content:space-between;
     box-shadow:var(--shadow);flex-shrink:0;
   }
-  .top-bar h2{font-size:14px;font-weight:700;color:var(--gray-900);}
+  .top-actions{display:flex;align-items:center;gap:4px;flex-shrink:0;}
+  .home-btn{
+    padding:6px 12px;border:1.5px solid var(--green);border-radius:7px;background:#fff;
+    color:var(--green-dark);font:inherit;font-size:14px;font-weight:700;cursor:pointer;white-space:nowrap;
+  }
+  .top-bar h2{min-width:0;overflow-wrap:anywhere;font-size:14px;font-weight:700;color:var(--gray-900);}
 
   .main-layout{
     display:flex;gap:10px;padding:10px;
@@ -433,7 +438,10 @@
 <div id="appScreen" style="display:none;">
   <div class="top-bar">
     <h2 id="clubTitle">🚌 행복한산행산악회</h2>
-    <button class="link-btn" style="flex-shrink:0" onclick="logout()">로그아웃</button>
+    <div class="top-actions">
+      <button class="home-btn" id="homeBtn" onclick="goHome()">🏠 처음으로</button>
+      <button class="link-btn" onclick="logout()">로그아웃</button>
+    </div>
   </div>
   <div class="main-layout">
     <div class="left-panel">
@@ -1274,6 +1282,12 @@ document.getElementById('authBox').addEventListener('submit',async function(e){
   }catch(err){ msg.textContent='서버에 연결하지 못했습니다.'; }
   btn.disabled=false;
 });
+
+// 첫 화면으로 이동 (로그인은 유지). 저장 중이면 끝난 뒤에 이동한다
+async function goHome(){
+  await saveQueue;
+  location.reload();
+}
 
 async function logout(){
   try{
