@@ -29,6 +29,7 @@ MAX_NICKNAME = 20
 MAX_STOP = 20   # 탑승지 이름 길이
 MAX_STOPS = 20  # 산행별 탑승지 수
 MIN_PASSWORD, MAX_PASSWORD = 8, 128
+MAX_TABS = 20  # 한 브라우저에서 로그인을 따로 기억하는 탭 수
 LOGIN_LIMIT, LOGIN_WINDOW = 5, 300  # 300초 안에 5번 틀리면 로그인을 막는다
 ADMIN, LEADER, MEMBER = "admin", "leader", "member"  # 관리자, 산행대장, 일반회원
 ROLES = (ADMIN, LEADER, MEMBER)
@@ -157,21 +158,63 @@ def session_check(member):
     return hashlib.sha256(member.password_hash.encode()).hexdigest()[:16]
 
 
+# 로그인 쿠키는 브라우저의 모든 탭이 함께 쓴다. 한 탭에서 다른 회원으로 로그인해도 다른 탭의 로그인이
+# 바뀌지 않도록, 탭마다(X-Tab 헤더) 누구로 로그인했는지 쿠키의 "tabs"에 따로 기록한다.
+# member_id와 check는 마지막 로그인이며, 새로 연 탭은 이 로그인을 이어받는다(get_me).
+def tab_id():
+    tab = request.headers.get("X-Tab", "")
+    return tab if re.fullmatch(r"[0-9a-f]{16}", tab) else None
+
+
+def remember_tab(login):
+    """이 탭의 로그인 [회원 id, check]을 기록한다. None이면 로그아웃한 탭이다."""
+    if tab := tab_id():
+        tabs = {k: v for k, v in login_session.get("tabs", {}).items() if k != tab}
+        tabs[tab] = login
+        login_session["tabs"] = dict(list(tabs.items())[-MAX_TABS:])
+
+
+def last_login():
+    if "member_id" in login_session:
+        return [login_session["member_id"], login_session.get("check")]
+    return None
+
+
 def start_login(member):
-    login_session.clear()
     login_session["member_id"] = member.id
     login_session["check"] = session_check(member)
+    remember_tab(last_login())
+
+
+def end_login():
+    """이 탭만 로그아웃한다. 다른 탭에서 다른 회원으로 한 로그인은 그대로 둔다."""
+    tab, last = tab_id(), last_login()
+    mine = login_session.get("tabs", {}).get(tab) if tab else last
+    if last and (mine is None or mine[0] == last[0]):
+        login_session.pop("member_id")
+        login_session.pop("check", None)
+    remember_tab(None)
 
 
 @app.before_request
 def load_member():
     g.member = None
-    member_id = login_session.get("member_id")
-    if member_id is not None:
+    tab, tabs = tab_id(), login_session.get("tabs", {})
+    if tab in tabs:
+        login = tabs[tab]
+    elif tab and request.endpoint != "get_me":
+        login = None  # 화면을 다시 불러와 누구로 로그인했는지부터 맞춘다
+    else:
+        login = last_login()
+    if login:
         with Session(engine) as session:
-            member = session.get(Member, member_id)
-        if member and login_session.get("check") == session_check(member):
+            member = session.get(Member, login[0])
+        # X-Member: 화면에 표시된 회원. 실제 로그인과 다르면 다른 회원의 권한으로 처리하지 않는다
+        shown = request.headers.get("X-Member")
+        if member and login[1] == session_check(member) and shown in (None, str(member.id)):
             g.member = member
+            if tab and tab not in tabs:
+                remember_tab(login)
     if g.member is None and request.endpoint and request.endpoint not in PUBLIC_ENDPOINTS:
         abort(401)
 
@@ -346,7 +389,7 @@ def set_password():
 
 @app.post("/api/logout")
 def logout():
-    login_session.clear()
+    end_login()
     return "", 204
 
 
@@ -434,7 +477,7 @@ def withdraw():
                 select(func.count(Member.id)).where(Member.role == ADMIN)) == 1:
             abort(409)
         remove_member(session, member)
-    login_session.clear()
+    end_login()
     return "", 204
 
 
@@ -590,16 +633,12 @@ def get_seats():
         names = [{"name": p.name, "seatNum": p.seat_num, "confirmed": p.confirmed} for p in rows]
         nicknames = [nickname_of(p.name) for p in rows]
         if can_manage(trip):
-            # 모든 탑승자의 전화번호는 이 산행의 산행대장과 관리자에게만 보낸다. 회원이 아니면 None
+            # 탑승자의 전화번호는 이 산행의 산행대장과 관리자에게만 보낸다. 회원이 아니면 None
             phones = dict(session.execute(
                 select(Member.nickname, Member.phone).where(Member.nickname.in_(nicknames))
             ).all())
             for item, nickname in zip(names, nicknames):
                 item["phone"] = phones.get(nickname)
-        else:
-            for item, nickname in zip(names, nicknames):
-                if nickname == g.member.nickname:
-                    item["phone"] = g.member.phone
         return jsonify({
             "names": names,
             "rev": seats_rev(rows),

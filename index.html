@@ -33,6 +33,7 @@
     color:var(--green-dark);font:inherit;font-size:14px;font-weight:700;cursor:pointer;white-space:nowrap;
   }
   .top-bar h2{min-width:0;overflow-wrap:anywhere;font-size:14px;font-weight:700;color:var(--gray-900);}
+  @media (max-width:560px){ .top-bar{flex-wrap:wrap;} .top-bar h2{flex-basis:100%;} .top-actions{margin-left:auto;} }
 
   .main-layout{
     display:flex;gap:10px;padding:10px;
@@ -471,6 +472,7 @@
     <h2 id="clubTitle">🚌 행복한산행산악회</h2>
     <div class="top-actions">
       <button class="home-btn" id="homeBtn" onclick="goHome()">🏠 처음으로</button>
+      <button class="link-btn" onclick="copyTripLink()">링크 복사</button>
       <button class="link-btn" onclick="logout()">로그아웃</button>
     </div>
   </div>
@@ -559,6 +561,13 @@ let layout=buildLayout(DEFAULT_SEAT_COUNT);
 let names=[], seatMap={}, activeIdx=null, pendingSeat=null;
 let currentTrip = null;
 let me = null;          // 로그인한 회원
+
+// 탭마다 로그인을 따로 유지하도록 모든 요청에 탭 번호와 화면에 표시된 회원을 함께 보낸다
+const TAB = sessionStorage.tab ||= Array.from(crypto.getRandomValues(new Uint8Array(8)),b=>b.toString(16).padStart(2,'0')).join('');
+const browserFetch = window.fetch.bind(window);
+window.fetch = (url, options={}) => browserFetch(url, {
+  ...options, headers: {...options.headers, 'X-Tab': TAB, ...(me ? {'X-Member': me.id} : {})},
+});
 let stops = null;       // 이 산행의 탑승지 목록 (입장 전 null, 빈 목록이면 직접 입력)
 let editingStops = false; // 대장·관리자가 탑승지를 추가·삭제하는 중
 let chosenStop = '';    // 아직 명단에 없는 회원이 미리 고른 탑승지
@@ -636,7 +645,7 @@ function startPolling() {
       if(d === null) { // 산행이 삭제됨
         clearInterval(pollInterval);
         alert('이 산행은 삭제되었습니다.');
-        location.reload(); return;
+        location.href='/'; return;
       }
       // 응답을 기다리는 동안 선택이나 저장이 시작됐으면 오래된 응답을 버린다
       if(pollBlocked()) return;
@@ -1220,12 +1229,25 @@ async function enterTrip(title){
     if(!r.ok) throw new Error('HTTP '+r.status);
     meta=await r.json();
   }catch(e){ alert('네트워크 오류'); return; }
-  if(!meta){ alert('삭제된 산행입니다. 다른 산행을 골라 주세요.'); loadTripList(); return; }
+  if(!meta){
+    history.replaceState(null,'','/');
+    alert('삭제되었거나 없는 산행입니다. 다른 산행을 골라 주세요.'); setSetupMode('enter'); return;
+  }
   await openTrip(meta);
+}
+
+// 산행마다 주소가 다르다(/?trip=산행제목). 이 주소로 열거나 새로고침하면 그 산행이 바로 나온다
+function tripUrl(title){ return '/?trip='+encodeURIComponent(title); }
+
+async function copyTripLink(){
+  const url=location.origin+tripUrl(currentTrip);
+  try{ await navigator.clipboard.writeText(url); showToast('이 산행의 링크를 복사했습니다.'); }
+  catch(e){ prompt('이 산행의 링크입니다. 복사해 주세요.',url); } // HTTPS가 아니면 자동 복사가 안 된다
 }
 
 // 버스 화면을 연다
 async function openTrip(meta){
+  history.replaceState(null,'',tripUrl(meta.trip));
   layout=buildLayout(meta.seatCount);
   currentTrip=meta.trip;
   canManage=meta.canManage;
@@ -1259,6 +1281,8 @@ function showSetup(){
   document.getElementById('memberBtn').style.display=me.role==='admin'?'':'none';
   document.getElementById('tripsBtn').style.display=canCreateTrip()?'':'none';
   setSetupMode(canCreateTrip()?'menu':'enter');
+  const linked=new URLSearchParams(location.search).get('trip');
+  if(linked) enterTrip(linked);
 }
 
 // 첫 화면 전환. menu: 입장/만들기 선택, enter: 산행 목록, create: 버스·산행제목·탑승지
@@ -1322,7 +1346,7 @@ document.getElementById('authBox').addEventListener('submit',async function(e){
 // 첫 화면으로 이동 (로그인은 유지). 저장 중이면 끝난 뒤에 이동한다
 async function goHome(){
   await saveQueue;
-  location.reload();
+  location.href='/';
 }
 
 async function logout(){
@@ -1360,6 +1384,7 @@ async function openMembers(){
   let members;
   try{
     const r=await fetch('/api/members');
+    if(r.status===401||r.status===403){ location.reload(); return; } // 로그인이나 등급이 바뀜
     if(!r.ok) throw new Error('HTTP '+r.status);
     members=await r.json();
   }catch(e){ alert('회원 목록을 불러오지 못했습니다.'); return; }
@@ -1428,6 +1453,7 @@ async function openTrips(){
   let trips;
   try{
     const r=await fetch('/api/trips');
+    if(r.status===401||r.status===403){ location.reload(); return; } // 로그인이나 등급이 바뀜
     if(!r.ok) throw new Error('HTTP '+r.status);
     trips=await r.json();
   }catch(e){ alert('산행 목록을 불러오지 못했습니다.'); return; }
