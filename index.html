@@ -102,6 +102,10 @@
     font-size:.8em;display:flex;align-items:center;justify-content:center;
   }
   #leaderContact a{color:inherit;white-space:nowrap;}
+  .del-btn.cancel-btn{ /* 좌석이 있는 탑승자: 좌석취소 */
+    width:auto;height:auto;padding:5px 9px;border:1px solid currentColor;border-radius:6px;
+    background:transparent;font-family:inherit;white-space:nowrap;
+  }
   .call-btn{text-decoration:none;padding:0 6px;flex-shrink:0;}
   .call-btn + .del-btn{margin-left:0;}
   .del-btn{
@@ -359,7 +363,7 @@
 <!-- 삭제 확인 모달 -->
 <div id="deleteModal">
   <div class="delete-box">
-    <p><span class="del-name" id="delTargetName"></span><br>삭제하시겠습니까?</p>
+    <p><span class="del-name" id="delTargetName"></span><br><span id="delMessage"></span></p>
     <div class="delete-actions">
       <button class="btn-confirm-del" id="btnConfirmDel">예</button>
       <button class="btn-cancel-del" id="btnCancelDel">아니오</button>
@@ -655,6 +659,8 @@ function deleteName(i, e) {
   _pendingDeleteIdx = i;
   const nm = names[i] ? names[i].name : '';
   document.getElementById('delTargetName').textContent = `"${nm}"`;
+  const seat = names[i] ? names[i].seatNum : null;
+  document.getElementById('delMessage').textContent = seat ? `${seat}번 좌석을 취소하고 명단에서 삭제하시겠습니까?` : '삭제하시겠습니까?';
   document.getElementById('deleteModal').classList.add('show');
 }
 
@@ -663,7 +669,10 @@ function _doDelete() {
   if(i === null) return;
   _pendingDeleteIdx = null;
   document.getElementById('deleteModal').classList.remove('show');
-  if(activeIdx===i) { activeIdx=null; pendingSeat=null; }
+  if(activeIdx===i) {
+    activeIdx=null; pendingSeat=null;
+    document.getElementById('confirmBtn').style.display='none';
+  }
   else if(activeIdx>i) activeIdx--;
   for(const k in seatMap) {
     if(seatMap[k]===i) delete seatMap[k];
@@ -1002,7 +1011,10 @@ function renderNames() {
       div.appendChild(call);
     }
     const delBtn=document.createElement('button');
-    delBtn.className='del-btn'; delBtn.textContent='✕';
+    delBtn.className='del-btn'; delBtn.textContent='✕'; delBtn.setAttribute('aria-label',n.name+' 삭제');
+    if(n.seatNum) { // 좌석을 취소하면 명단에서도 지워진다
+      delBtn.classList.add('cancel-btn'); delBtn.textContent='좌석취소'; delBtn.setAttribute('aria-label',n.name+' 좌석취소');
+    }
     delBtn.addEventListener('click',(e)=>deleteName(i,e));
     if(canManage) div.appendChild(delBtn);
     div.addEventListener('click',()=>selectPerson(i));
