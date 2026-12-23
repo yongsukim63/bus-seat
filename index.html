@@ -258,6 +258,9 @@
 .member-row{display:flex;align-items:center;gap:10px;padding:10px 2px;border-bottom:1px solid var(--gray-200);font-size:16px;}
 .member-row div{flex:1;min-width:0;overflow-wrap:anywhere;}
 .member-row button{padding:8px 14px;border:none;border-radius:8px;background:#ef4444;color:#fff;font:inherit;font-weight:700;cursor:pointer;}
+.member-row .pw-btn{background:#fff;color:var(--gray-700);box-shadow:inset 0 0 0 1.5px var(--gray-200);}
+.member-row .pw-btn:disabled{opacity:.45;cursor:default;}
+@media (max-width:560px){ .member-row.wrap{flex-wrap:wrap;} .member-row.wrap div{flex-basis:100%;} }
 .member-row small{display:block;color:var(--gray-500);}
 .member-row select{padding:8px;border-radius:8px;border:1.5px solid var(--gray-200);font:inherit;background:#fff;}
 #tripList{display:flex;flex-direction:column;gap:8px;max-height:42vh;overflow-y:auto;font-size:16px;color:var(--gray-500);}
@@ -412,7 +415,8 @@
     <div class="setup-title">행복한산행산악회</div>
     <form id="authBox" hidden>
       <input class="setup-input" id="authNick" maxlength="20" placeholder="닉네임" aria-label="닉네임" autocomplete="username" required>
-      <input class="setup-input" id="authPw" type="password" maxlength="128" placeholder="비밀번호" aria-label="비밀번호" autocomplete="current-password" required>
+      <input class="setup-input" id="authPw" type="password" maxlength="128" placeholder="비밀번호" aria-label="비밀번호" autocomplete="current-password">
+      <input class="setup-input" id="authPw2" type="password" maxlength="128" placeholder="비밀번호 확인" aria-label="비밀번호 확인" autocomplete="new-password" hidden>
       <input class="setup-input" id="authPhone" type="tel" maxlength="13" placeholder="전화번호 (010-1234-5678)" aria-label="전화번호" autocomplete="tel" hidden>
       <div class="setup-msg" id="authMsg" role="alert"></div>
       <button class="setup-btn" id="authBtn">로그인</button>
@@ -1239,7 +1243,7 @@ async function openTrip(meta){
 
 // ===== 회원 =====
 const ROLE_NAMES={admin:'관리자',leader:'산행대장',member:'일반회원'};
-let signupMode=false;
+let authMode='login'; // login, signup: 회원가입, reset: 관리자가 비밀번호를 삭제해 새로 설정
 
 function canCreateTrip(){ return !!me && me.role!=='member'; }
 
@@ -1267,37 +1271,50 @@ function setSetupMode(mode){
   if(mode==='enter') loadTripList();
 }
 
-function setSignupMode(on){
-  signupMode=on;
+function setAuthMode(mode){
+  authMode=mode;
+  const on=mode!=='login', pw2=document.getElementById('authPw2');
+  pw2.hidden=!on; pw2.required=on; pw2.value='';
   const pw=document.getElementById('authPw'), phone=document.getElementById('authPhone');
   phone.hidden=!on; phone.required=on;
-  pw.placeholder=on?'비밀번호 (8자 이상)':'비밀번호';
+  pw.required=on;
+  pw.placeholder={login:'비밀번호',signup:'비밀번호 (8자 이상)',reset:'새 비밀번호 (8자 이상)'}[mode];
+  phone.placeholder=mode==='reset'?'가입한 전화번호 (본인 확인)':'전화번호 (010-1234-5678)';
   pw.autocomplete=on?'new-password':'current-password';
-  document.getElementById('authBtn').textContent=on?'회원가입':'로그인';
-  document.getElementById('authToggle').textContent=on?'이미 회원이신가요? 로그인':'처음이신가요? 회원가입';
+  document.getElementById('authBtn').textContent={login:'로그인',signup:'회원가입',reset:'비밀번호 설정'}[mode];
+  document.getElementById('authToggle').textContent={login:'처음이신가요? 회원가입',signup:'이미 회원이신가요? 로그인',reset:'← 로그인으로 돌아가기'}[mode];
   document.getElementById('authMsg').textContent='';
 }
-document.getElementById('authToggle').addEventListener('click',()=>setSignupMode(!signupMode));
+document.getElementById('authToggle').addEventListener('click',()=>setAuthMode(authMode==='login'?'signup':'login'));
 
 document.getElementById('authBox').addEventListener('submit',async function(e){
   e.preventDefault();
   const msg=document.getElementById('authMsg'), btn=document.getElementById('authBtn');
   const body={nickname:document.getElementById('authNick').value.trim(),password:document.getElementById('authPw').value};
   msg.textContent='';
-  if(signupMode){
+  if(authMode!=='login'){
     body.phone=document.getElementById('authPhone').value.replace(/[\s-]/g,'');
     if(!body.nickname||body.nickname.includes('/')){ msg.textContent="닉네임을 확인해 주세요. '/'는 쓸 수 없습니다."; return; }
     if(body.password.length<8){ msg.textContent='비밀번호는 8자 이상이어야 합니다.'; return; }
+    if(body.password!==document.getElementById('authPw2').value){ msg.textContent='비밀번호와 비밀번호 확인이 서로 다릅니다.'; return; }
     if(!/^01[0-9]{8,9}$/.test(body.phone)){ msg.textContent='휴대전화 번호를 확인해 주세요.'; return; }
   }
   btn.disabled=true;
   try{
-    const r=await sendJson('POST',signupMode?'/api/signup':'/api/login',body);
-    if(r.status===409) msg.textContent='이미 사용 중인 닉네임입니다.';
-    else if(r.status===429) msg.textContent='로그인을 여러 번 실패했습니다. 5분 뒤 다시 시도해 주세요.';
+    const r=await sendJson('POST',{login:'/api/login',signup:'/api/signup',reset:'/api/password'}[authMode],body);
+    if(r.status===409&&authMode==='login'){ // 관리자가 비밀번호를 삭제함
+      setAuthMode('reset');
+      document.getElementById('authPw').value='';
+      msg.textContent='비밀번호가 삭제되었습니다. 새 비밀번호와 가입한 전화번호를 입력해 주세요.';
+      document.getElementById('authPw').focus();
+    }
+    else if(r.status===409&&authMode==='reset') msg.textContent='비밀번호를 설정할 수 없는 닉네임입니다. 로그인으로 돌아가 다시 시도해 주세요.';
+    else if(r.status===403) msg.textContent='가입한 전화번호와 다릅니다.';
+    else if(r.status===409) msg.textContent='이미 사용 중인 닉네임입니다.';
+    else if(r.status===429) msg.textContent='여러 번 실패했습니다. 5분 뒤 다시 시도해 주세요.';
     else if(r.status===401) msg.textContent='닉네임 또는 비밀번호가 맞지 않습니다.';
     else if(!r.ok) msg.textContent='입력 내용을 확인해 주세요.';
-    else{ me=await r.json(); document.getElementById('authPw').value=''; showSetup(); }
+    else{ me=await r.json(); document.getElementById('authPw').value=''; document.getElementById('authPw2').value=''; showSetup(); }
   }catch(err){ msg.textContent='서버에 연결하지 못했습니다.'; }
   btn.disabled=false;
 });
@@ -1350,7 +1367,7 @@ async function openMembers(){
   const list=document.getElementById('memberList');
   list.innerHTML='';
   members.forEach(m=>{
-    const row=document.createElement('div'); row.className='member-row';
+    const row=document.createElement('div'); row.className='member-row wrap';
     const info=document.createElement('div'); info.textContent=m.nickname;
     const sel=document.createElement('select');
     sel.setAttribute('aria-label',m.nickname+' 등급');
@@ -1361,12 +1378,34 @@ async function openMembers(){
       sel.disabled=true;
       try{
         const r=await sendJson('PUT',`/api/members/${m.id}/role`,{role:sel.value});
+        if(r.status===409){
+          sel.value=m.role; sel.disabled=false;
+          alert('비밀번호가 없는 회원은 관리자로 지정할 수 없습니다. 회원이 새 비밀번호를 설정한 뒤 지정해 주세요.'); return;
+        }
         if(!r.ok) throw new Error('HTTP '+r.status);
-        m.role=sel.value;
+        m.role=sel.value; showPw();
       }catch(e){ sel.value=m.role; alert('등급을 바꾸지 못했습니다.'); }
       sel.disabled=false;
     });
-    row.append(info,sel);
+    const pw=document.createElement('button'); pw.className='pw-btn';
+    const showPw=()=>{
+      pw.style.display=m.role==='admin'?'none':''; // 관리자의 비밀번호는 삭제 불가
+      pw.disabled=!m.hasPassword; // 이미 삭제했으면 흐리게 표시
+      pw.textContent='비밀번호 삭제';
+      pw.setAttribute('aria-label',m.nickname+' '+pw.textContent);
+    };
+    showPw();
+    pw.addEventListener('click',async()=>{
+      if(!confirm(`'${m.nickname}' 회원의 비밀번호를 삭제할까요?\n로그인이 풀리고, 다음 로그인 때 가입한 전화번호를 확인한 뒤 새 비밀번호를 정합니다.`)) return;
+      pw.disabled=true;
+      try{
+        const r=await fetch(`/api/members/${m.id}/password`,{method:'DELETE'});
+        if(!r.ok) throw new Error('HTTP '+r.status);
+        m.hasPassword=false;
+      }catch(e){ alert('비밀번호를 삭제하지 못했습니다.'); }
+      showPw();
+    });
+    row.append(info,sel,pw);
     if(m.id!==me.id){ // 자기 계정은 삭제 불가
       const del=document.createElement('button'); del.textContent='삭제';
       del.setAttribute('aria-label',m.nickname+' 삭제');

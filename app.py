@@ -11,7 +11,7 @@ from pathlib import Path
 
 from flask import Flask, abort, g, jsonify, request, send_from_directory, session as login_session
 from sqlalchemy import (
-    Boolean, ForeignKey, Integer, String, UniqueConstraint, create_engine, delete, func, inspect, select, text,
+    Boolean, ForeignKey, Integer, String, UniqueConstraint, create_engine, delete, func, inspect, select, text, update,
 )
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
@@ -42,7 +42,7 @@ class Member(Base):
     __tablename__ = "members"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     nickname: Mapped[str] = mapped_column(String(MAX_NICKNAME), unique=True)
-    password_hash: Mapped[str] = mapped_column(String(255))
+    password_hash: Mapped[str] = mapped_column(String(255))  # 관리자가 비밀번호를 삭제하면 빈 문자열
     phone: Mapped[str] = mapped_column(String(11))  # 숫자만 저장
     role: Mapped[str] = mapped_column(String(10), default=MEMBER)
 
@@ -147,7 +147,7 @@ app.config.update(
     MAX_CONTENT_LENGTH=256 * 1024,
     SESSION_COOKIE_SAMESITE="Lax",
 )
-PUBLIC_ENDPOINTS = {"index", "signup", "login", "logout", "get_me"}
+PUBLIC_ENDPOINTS = {"index", "signup", "login", "set_password", "logout", "get_me"}
 
 
 def session_check(member):
@@ -239,6 +239,16 @@ def password_field(value):
     return value
 
 
+def phone_field(value):
+    """휴대전화 번호를 검사해 숫자만 남긴다."""
+    if not isinstance(value, str):
+        abort(400)
+    phone = re.sub(r"[\s-]", "", value)
+    if not re.fullmatch(r"01[0-9]{8,9}", phone):
+        abort(400)
+    return phone
+
+
 @app.get("/api/me")
 def get_me():
     return jsonify(member_json(g.member) if g.member else None)
@@ -249,12 +259,9 @@ def signup():
     """누구나 가입할 수 있고, 등급은 항상 일반회원으로 시작한다."""
     data = json_object()
     nickname = text_field(data.get("nickname"), MAX_NICKNAME)
-    phone = data.get("phone")
-    if "/" in nickname or not isinstance(phone, str):  # '/'는 닉네임/탑승지 구분자
+    if "/" in nickname:  # '/'는 닉네임/탑승지 구분자
         abort(400)
-    phone = re.sub(r"[\s-]", "", phone)
-    if not re.fullmatch(r"01[0-9]{8,9}", phone):
-        abort(400)
+    phone = phone_field(data.get("phone"))
     member = Member(
         nickname=nickname, phone=phone, role=MEMBER,
         password_hash=generate_password_hash(password_field(data.get("password"))),
@@ -296,6 +303,8 @@ def login():
         abort(401)
     with Session(engine) as session:
         member = session.scalar(select(Member).where(Member.nickname == nickname))
+    if member and not member.password_hash:  # 비밀번호가 삭제됨: 새로 설정해야 한다 (set_password)
+        abort(409)
     key = member.id if member else nickname
     limit_login(key)
     if member is None or not check_password_hash(member.password_hash, password):
@@ -304,6 +313,35 @@ def login():
         login_attempts.pop(key, None)
     start_login(member)
     return jsonify(member_json(member))
+
+
+@app.post("/api/password")
+def set_password():
+    """관리자가 비밀번호를 삭제한 회원이 새 비밀번호를 정하고 로그인한다.
+
+    닉네임만 아는 다른 사람이 계정을 가로채지 못하도록 가입한 전화번호를 확인한다."""
+    data = json_object()
+    nickname = text_field(data.get("nickname"), MAX_NICKNAME)
+    phone = phone_field(data.get("phone"))
+    password_hash = generate_password_hash(password_field(data.get("password")))
+    with Session(engine) as session:
+        member = session.scalar(select(Member).where(Member.nickname == nickname).with_for_update())
+        if member is None or member.password_hash:
+            abort(409)
+        limit_login(member.id)
+        if phone != member.phone:
+            abort(403)
+        # 동시에 두 번 설정해도 한 번만 성공한다
+        changed = session.execute(
+            update(Member).where(Member.id == member.id, Member.password_hash == "")
+            .values(password_hash=password_hash)).rowcount
+        if not changed:
+            abort(409)
+        session.commit()
+        with login_lock:
+            login_attempts.pop(member.id, None)
+        start_login(member)
+        return jsonify(member_json(member))
 
 
 @app.post("/api/logout")
@@ -318,7 +356,8 @@ def get_members():
         abort(403)
     with Session(engine) as session:
         members = session.scalars(select(Member).order_by(Member.nickname))
-        return jsonify([{"id": m.id, "nickname": m.nickname, "role": m.role} for m in members])
+        return jsonify([{"id": m.id, "nickname": m.nickname, "role": m.role,
+                         "hasPassword": bool(m.password_hash)} for m in members])
 
 
 @app.put("/api/members/<int:member_id>/role")
@@ -333,7 +372,26 @@ def put_role(member_id):
         member = session.get(Member, member_id)
         if member is None:
             abort(404)
+        if role == ADMIN and not member.password_hash:  # 비밀번호 없는 관리자를 만들지 않는다
+            abort(409)
         member.role = role
+    return "", 204
+
+
+@app.delete("/api/members/<int:member_id>/password")
+def delete_password(member_id):
+    """회원의 비밀번호를 지운다. 로그인이 모두 풀리고, 다음 로그인 때 새로 정한다."""
+    if g.member.role != ADMIN:
+        abort(403)
+    with Session(engine) as session, session.begin():
+        member = session.get(Member, member_id, with_for_update=True)
+        if member is None:
+            abort(404)
+        if member.role == ADMIN:  # 관리자 권한을 빼앗기지 않도록 관리자의 비밀번호는 지울 수 없다
+            abort(403)
+        member.password_hash = ""
+    with login_lock:
+        login_attempts.pop(member_id, None)
     return "", 204
 
 
@@ -657,6 +715,8 @@ def set_admin(nickname):
         member = session.scalar(select(Member).where(Member.nickname == nickname))
         if member is None:
             sys.exit(f"'{nickname}' 회원이 없습니다. 웹에서 먼저 가입하세요.")
+        if not member.password_hash:
+            sys.exit(f"'{nickname}' 회원은 비밀번호가 없습니다. 웹에서 먼저 비밀번호를 설정하세요.")
         member.role = ADMIN
     print(f"'{nickname}' 회원을 관리자로 지정했습니다.")
 
