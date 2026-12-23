@@ -572,6 +572,7 @@ window.fetch = (url, options={}) => browserFetch(url, {
 let stops = null;       // 이 산행의 탑승지 목록 (입장 전 null, 빈 목록이면 직접 입력)
 let editingStops = false; // 대장·관리자가 탑승지를 추가·삭제하는 중
 let chosenStop = '';    // 아직 명단에 없는 회원이 미리 고른 탑승지
+let newTripStop = '';   // 산행을 만들자마자 대장이 정한 탑승지. 좌석을 누르면 다시 묻지 않고 지정한다
 let tripLeader = '';      // 이 산행의 대장 닉네임
 let isTripLeader = false; // 내가 이 산행의 대장인지 (좌석을 지정하면 명단 1번으로 등록된다)
 let canManage = false;  // 이 산행의 탑승자 추가·삭제와 산행 취소 권한 (서버에서도 검사)
@@ -865,20 +866,39 @@ function askStop(message, current) {
   });
 }
 
+// 탑승지 목록이 없는 산행에서 탑승지를 직접 입력받는다. 취소하거나 비우면 ''
+function typeStop(message) {
+  const stop=(prompt(message)||'').replace(/\//g,' ').trim().slice(0,20);
+  if(!stop) showToast('탑승지를 입력해야 등록됩니다.');
+  return stop;
+}
+
+// 산행을 만든 대장이 바로 탑승지를 정하고 좌석을 누르게 한다
+async function startMySeat() {
+  const stop=stops.length ? await askStop('산행을 만들었습니다. 내 탑승지를 고르세요.', '')
+    : typeStop('산행을 만들었습니다. 내 탑승지를 입력하세요.');
+  if(!stop) return; // 나중에 빈 좌석을 눌러 정할 수 있다
+  newTripStop=stop;
+  if(stops.includes(stop)) { chosenStop=stop; showStopRoute(); }
+  updateInfo();
+  showToast('이제 앉을 빈 좌석을 누르세요.');
+}
+
 // 회원이 빈 좌석을 누르면 본인 좌석으로 지정·변경. 명단에 없으면 추가된다
 async function chooseMySeat(seatNum) {
   const i = myIndex(), body = {seatNum};
-  if(stops.length) {
+  const ready = newTripStop && i < 0 ? (stops.length ? chosenStop : newTripStop) : '';
+  if(ready) {
+    body.stop = ready;
+  } else if(stops.length) {
     const now = i < 0 ? null : names[i].seatNum;
     const stop = await askStop(now ? `내 좌석을 ${now}번에서 ${seatNum}번으로 바꿉니다.` : `${seatNum}번을 내 좌석으로 지정합니다.`,
       i < 0 ? chosenStop : stopOf(i));
     if(stop === null) return;
     body.stop = stop;
   } else if(i < 0) {
-    const stop = prompt(`${seatNum}번 좌석으로 등록합니다. 탑승지를 입력하세요.`);
-    if(stop === null) return;
-    body.stop = stop.replace(/\//g,' ').trim().slice(0,20);
-    if(!body.stop) { showToast('탑승지를 입력해야 등록됩니다.'); return; }
+    body.stop = typeStop(`${seatNum}번 좌석으로 등록합니다. 탑승지를 입력하세요.`);
+    if(!body.stop) return;
   } else {
     const now = names[i].seatNum;
     if(!confirm(now ? `내 좌석을 ${now}번에서 ${seatNum}번으로 바꿀까요?` : `${seatNum}번을 내 좌석으로 지정할까요?`)) return;
@@ -889,7 +909,7 @@ async function chooseMySeat(seatNum) {
     if(res.status===400) showToast('탑승지 목록이 바뀌었습니다. 다시 골라 주세요.');
     else if(res.status===409) showToast('방금 다른 분이 지정한 좌석입니다. 다른 좌석을 골라 주세요.');
     else if(!res.ok) throw new Error('HTTP '+res.status);
-    else showToast(`${seatNum}번 좌석으로 지정했습니다.`);
+    else { newTripStop=''; showToast(`${seatNum}번 좌석으로 지정했습니다.`); }
   } catch(e) { console.error('저장 실패', e); showToast('저장하지 못했습니다. 연결을 확인해 주세요.'); return; }
   await loadDB(); renderNames(); renderBus(); updateInfo();
 }
@@ -1232,6 +1252,7 @@ async function createTrip(){
     meta=await r.json();
   }catch(e){ alert('저장 오류'); return; }
   await openTrip(meta);
+  if(isTripLeader && myIndex()<0) startMySeat();
 }
 
 // 입장하기: 모든 산행을 보여 주고, 누르면 입장한다
