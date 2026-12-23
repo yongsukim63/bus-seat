@@ -505,7 +505,6 @@
         
 <button class="reset-btn" id="myCancelBtn" onclick="cancelMyTrip()" style="display:none">✕ 내 산행 취소</button>
 <button class="reset-btn" id="tripCancelBtn" onclick="cancelTrip()" style="display:none">🚫 산행 취소 (모두 삭제)</button>
-<button class="reset-btn" id="resetBtn" onclick="resetAll()">⟳ 전체 초기화</button>
       </div>
     </div>
     <div class="right-panel">
@@ -575,7 +574,7 @@ let editingStops = false; // 대장·관리자가 탑승지를 추가·삭제하
 let chosenStop = '';    // 아직 명단에 없는 회원이 미리 고른 탑승지
 let tripLeader = '';      // 이 산행의 대장 닉네임
 let isTripLeader = false; // 내가 이 산행의 대장인지 (좌석을 지정하면 명단 1번으로 등록된다)
-let canManage = false;  // 이 산행의 탑승자 추가·삭제·초기화 권한 (서버에서도 검사)
+let canManage = false;  // 이 산행의 탑승자 추가·삭제와 산행 취소 권한 (서버에서도 검사)
 let seatsRev = null;    // 마지막으로 받은 명단의 상태값 (서버가 저장 충돌을 가려내는 데 사용)
 let lastSave = 0; // 저장 후 폴링 덮어쓰기 방지
 
@@ -913,7 +912,7 @@ async function cancelMyTrip() {
   await loadDB(); renderNames(); renderBus(); updateInfo();
 }
 
-// 산행대장이 산행 자체를 취소한다. 이 산행의 명단·좌석·탑승지가 모두 지워진다
+// 산행대장·관리자가 산행 자체를 취소한다. 이 산행의 명단·좌석·탑승지가 모두 지워진다
 async function cancelTrip() {
   if(!confirm(`'${currentTrip}' 산행을 취소할까요?\n탑승자 ${names.length}명의 명단과 좌석, 탑승지, 산행이 모두 지워지며 되돌릴 수 없습니다.`)) return;
   const btn=document.getElementById('tripCancelBtn');
@@ -997,14 +996,6 @@ function confirmSeat() {
   activeIdx=null; pendingSeat=null;
   document.getElementById('confirmBtn').style.display='none';
   saveLocal(); renderNames(); renderBus(); updateInfo();
-}
-
-function resetAll() {
-  if(confirm('탑승자 명단과 좌석 지정을 모두 초기화할까요?')) {
-    names=[]; seatMap={}; activeIdx=null; pendingSeat=null;
-    document.getElementById('confirmBtn').style.display='none';
-    saveLocal(); renderNames(); renderBus(); updateInfo();
-  }
 }
 
 function updateInfo(msg) {
@@ -1293,11 +1284,10 @@ async function openTrip(meta){
   layout=buildLayout(meta.seatCount);
   currentTrip=meta.trip;
   canManage=meta.canManage;
-  for(const id of ['nameInputRow','resetBtn']) document.getElementById(id).style.display=canManage?'':'none';
+  for(const id of ['nameInputRow','tripCancelBtn']) document.getElementById(id).style.display=canManage?'':'none';
   setStops(meta.stops);
   tripLeader=meta.leader;
   isTripLeader=canManage && me.nickname===meta.leader;
-  document.getElementById('tripCancelBtn').style.display=isTripLeader?'':'none';
   await loadDB();
   document.getElementById('setupScreen').style.display='none';
   document.getElementById('appScreen').style.display='flex';

@@ -252,7 +252,7 @@ def find_trip(session, title, lock=False):
 
 
 def can_manage(trip):
-    """탑승자 추가·삭제와 초기화 권한: 관리자 또는 그 산행의 산행대장"""
+    """탑승자 추가·삭제와 산행 취소 권한: 관리자 또는 그 산행의 산행대장"""
     return g.member.role == ADMIN or (g.member.role == LEADER and g.member.nickname == trip.leader)
 
 
