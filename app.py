@@ -1,0 +1,363 @@
+"""버스 좌석 배치 서버: 웹페이지를 제공하고 회원과 좌석 데이터를 SQL DB에 저장한다."""
+import os
+import re
+import secrets
+import sys
+from pathlib import Path
+
+from flask import Flask, abort, g, jsonify, request, send_from_directory, session as login_session
+from sqlalchemy import (
+    Boolean, ForeignKey, Integer, String, UniqueConstraint, create_engine, delete, inspect, select, text,
+)
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
+from werkzeug.security import check_password_hash, generate_password_hash
+
+BASE_DIR = Path(__file__).resolve().parent
+DATABASE_URL = os.environ.get("DATABASE_URL") or f"sqlite:///{(BASE_DIR / 'bus_seat.db').as_posix()}"
+
+SEAT_COUNTS = (28, 31, 44, 45)  # 좌석 배치는 index.html의 BUS_TYPES와 맞춘다
+DEFAULT_SEAT_COUNT = 31
+MAX_PASSENGERS = 200
+MAX_TITLE = 100
+MAX_NAME = 50
+MAX_NICKNAME = 20
+MIN_PASSWORD, MAX_PASSWORD = 8, 128
+ADMIN, LEADER, MEMBER = "admin", "leader", "member"  # 관리자, 산행대장, 일반회원
+ROLES = (ADMIN, LEADER, MEMBER)
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class Member(Base):
+    __tablename__ = "members"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    nickname: Mapped[str] = mapped_column(String(MAX_NICKNAME), unique=True)
+    password_hash: Mapped[str] = mapped_column(String(255))
+    phone: Mapped[str] = mapped_column(String(11))  # 숫자만 저장
+    role: Mapped[str] = mapped_column(String(10), default=MEMBER)
+
+
+class Trip(Base):
+    __tablename__ = "trips"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    title: Mapped[str] = mapped_column(String(MAX_TITLE), unique=True)
+    leader: Mapped[str] = mapped_column(String(MAX_NAME))
+    seat_count: Mapped[int] = mapped_column(Integer, default=DEFAULT_SEAT_COUNT)
+
+
+class Passenger(Base):
+    __tablename__ = "passengers"
+    __table_args__ = (
+        UniqueConstraint("trip_id", "position"),
+        UniqueConstraint("trip_id", "seat_num"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    trip_id: Mapped[int] = mapped_column(ForeignKey("trips.id"))
+    position: Mapped[int] = mapped_column(Integer)
+    name: Mapped[str] = mapped_column(String(MAX_NAME))
+    seat_num: Mapped[int | None] = mapped_column(Integer)
+    confirmed: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+engine = create_engine(DATABASE_URL, pool_pre_ping=True)
+Base.metadata.create_all(engine)
+
+
+def add_seat_count_column():
+    """버스 종류가 없던 이전 버전의 DB에 seat_count 열을 추가한다. 기존 산행은 31인승이 된다."""
+    if "seat_count" not in {c["name"] for c in inspect(engine).get_columns("trips")}:
+        with engine.begin() as conn:
+            conn.execute(text(
+                f"ALTER TABLE trips ADD COLUMN seat_count INTEGER NOT NULL DEFAULT {DEFAULT_SEAT_COUNT}"
+            ))
+
+
+add_seat_count_column()
+
+
+def load_secret_key():
+    """로그인 쿠키 서명 키. 환경 변수가 없으면 파일에 만들어 두고 재사용한다."""
+    if key := os.environ.get("SECRET_KEY"):
+        return key
+    path = BASE_DIR / ".secret_key"
+    try:
+        with open(path, "x", encoding="ascii") as f:
+            f.write(secrets.token_hex(32))
+    except FileExistsError:
+        pass
+    key = path.read_text(encoding="ascii").strip()
+    if not key:
+        raise RuntimeError(f"{path} 파일이 비어 있습니다. 파일을 지우고 다시 실행하세요.")
+    return key
+
+
+app = Flask(__name__, static_folder=None)
+app.config.update(
+    SECRET_KEY=load_secret_key(),
+    MAX_CONTENT_LENGTH=256 * 1024,
+    SESSION_COOKIE_SAMESITE="Lax",
+)
+PUBLIC_ENDPOINTS = {"index", "signup", "login", "logout", "get_me"}
+
+
+@app.before_request
+def load_member():
+    g.member = None
+    member_id = login_session.get("member_id")
+    if member_id is not None:
+        with Session(engine) as session:
+            g.member = session.get(Member, member_id)
+    if g.member is None and request.endpoint and request.endpoint not in PUBLIC_ENDPOINTS:
+        abort(401)
+
+
+def text_field(value, limit):
+    if not isinstance(value, str) or not value.strip() or len(value.strip()) > limit:
+        abort(400)
+    return value.strip()
+
+
+def trip_title():
+    return text_field(request.args.get("trip"), MAX_TITLE)
+
+
+def json_object():
+    data = request.get_json()
+    if not isinstance(data, dict):
+        abort(400)
+    return data
+
+
+def find_trip(session, title, lock=False):
+    query = select(Trip).where(Trip.title == title)
+    return session.scalar(query.with_for_update() if lock else query)
+
+
+def can_manage(trip):
+    """탑승자 추가·삭제와 초기화 권한: 관리자 또는 그 산행의 산행대장"""
+    return g.member.role == ADMIN or (g.member.role == LEADER and g.member.nickname == trip.leader)
+
+
+def meta_json(session, trip):
+    if trip is None:
+        return jsonify(None)
+    # 같은 닉네임으로 가입만 한 일반회원의 번호가 대장 번호로 나가지 않도록 등급도 확인한다
+    leader_phone = session.scalar(
+        select(Member.phone).where(Member.nickname == trip.leader, Member.role.in_((ADMIN, LEADER)))
+    )
+    return jsonify({"leader": trip.leader, "leaderPhone": leader_phone, "trip": trip.title, "seatCount": trip.seat_count,
+                    "canManage": can_manage(trip)})
+
+
+@app.get("/")
+def index():
+    return send_from_directory(BASE_DIR, "index.html")
+
+
+def member_json(member):
+    return {"id": member.id, "nickname": member.nickname, "phone": member.phone, "role": member.role}
+
+
+def password_field(value):
+    if not isinstance(value, str) or not MIN_PASSWORD <= len(value) <= MAX_PASSWORD:
+        abort(400)
+    return value
+
+
+@app.get("/api/me")
+def get_me():
+    return jsonify(member_json(g.member) if g.member else None)
+
+
+@app.post("/api/signup")
+def signup():
+    """누구나 가입할 수 있고, 등급은 항상 일반회원으로 시작한다."""
+    data = json_object()
+    nickname = text_field(data.get("nickname"), MAX_NICKNAME)
+    phone = data.get("phone")
+    if "/" in nickname or not isinstance(phone, str):  # '/'는 닉네임/탑승지 구분자
+        abort(400)
+    phone = re.sub(r"[\s-]", "", phone)
+    if not re.fullmatch(r"01[0-9]{8,9}", phone):
+        abort(400)
+    member = Member(
+        nickname=nickname, phone=phone, role=MEMBER,
+        password_hash=generate_password_hash(password_field(data.get("password"))),
+    )
+    with Session(engine) as session:
+        session.add(member)
+        try:
+            session.commit()
+        except IntegrityError:  # 이미 있는 닉네임
+            abort(409)
+        login_session.clear()
+        login_session["member_id"] = member.id
+        return jsonify(member_json(member)), 201
+
+
+@app.post("/api/login")
+def login():
+    data = json_object()
+    nickname, password = data.get("nickname"), data.get("password")
+    if not isinstance(nickname, str) or not isinstance(password, str) or len(password) > MAX_PASSWORD:
+        abort(400)
+    with Session(engine) as session:
+        member = session.scalar(select(Member).where(Member.nickname == nickname.strip()))
+    if member is None or not check_password_hash(member.password_hash, password):
+        abort(401)
+    login_session.clear()
+    login_session["member_id"] = member.id
+    return jsonify(member_json(member))
+
+
+@app.post("/api/logout")
+def logout():
+    login_session.clear()
+    return "", 204
+
+
+@app.get("/api/members")
+def get_members():
+    if g.member.role != ADMIN:
+        abort(403)
+    with Session(engine) as session:
+        return jsonify([member_json(m) for m in session.scalars(select(Member).order_by(Member.nickname))])
+
+
+@app.put("/api/members/<int:member_id>/role")
+def put_role(member_id):
+    # 관리자가 한 명도 남지 않는 일을 막기 위해 자기 등급은 바꿀 수 없다
+    if g.member.role != ADMIN or member_id == g.member.id:
+        abort(403)
+    role = json_object().get("role")
+    if role not in ROLES:
+        abort(400)
+    with Session(engine) as session, session.begin():
+        member = session.get(Member, member_id)
+        if member is None:
+            abort(404)
+        member.role = role
+    return "", 204
+
+
+@app.get("/api/meta")
+def get_meta():
+    with Session(engine) as session:
+        return meta_json(session, find_trip(session, trip_title()))
+
+
+@app.put("/api/meta")
+def create_meta():
+    """산행을 새로 만든다. 만든 사람이 산행대장이 된다. 이미 있으면 바꾸지 않고 기존 정보를 돌려준다."""
+    if g.member.role not in (ADMIN, LEADER):
+        abort(403)
+    title = trip_title()
+    seat_count = json_object().get("seatCount", DEFAULT_SEAT_COUNT)
+    if type(seat_count) is not int or seat_count not in SEAT_COUNTS:
+        abort(400)
+    with Session(engine) as session:
+        trip = find_trip(session, title)
+        if trip is None:
+            trip = Trip(title=title, leader=g.member.nickname, seat_count=seat_count)
+            session.add(trip)
+            try:
+                session.commit()
+            except IntegrityError:  # 다른 사람이 동시에 같은 산행을 만든 경우
+                session.rollback()
+                trip = find_trip(session, title)
+        return meta_json(session, trip)
+
+
+@app.get("/api/seats")
+def get_seats():
+    with Session(engine) as session:
+        trip = find_trip(session, trip_title())
+        if trip is None:
+            return jsonify(None)
+        rows = session.scalars(
+            select(Passenger).where(Passenger.trip_id == trip.id).order_by(Passenger.position)
+        ).all()
+        names = [{"name": p.name, "seatNum": p.seat_num, "confirmed": p.confirmed} for p in rows]
+        nicknames = [p.name.split("/")[0].strip() for p in rows]
+        if can_manage(trip):
+            # 모든 탑승자의 전화번호는 이 산행의 산행대장과 관리자에게만 보낸다. 회원이 아니면 None
+            phones = dict(session.execute(
+                select(Member.nickname, Member.phone).where(Member.nickname.in_(nicknames))
+            ).all())
+            for item, nickname in zip(names, nicknames):
+                item["phone"] = phones.get(nickname)
+        else:
+            for item, nickname in zip(names, nicknames):
+                if nickname == g.member.nickname:
+                    item["phone"] = g.member.phone
+        return jsonify({
+            "names": names,
+            "seatMap": {str(p.seat_num): i for i, p in enumerate(rows) if p.seat_num is not None},
+        })
+
+
+@app.put("/api/seats")
+def put_seats():
+    """탑승자 명단 전체를 교체한다. 좌석표(seatMap)는 명단에서 계산하므로 저장하지 않는다."""
+    title = trip_title()
+    names = json_object().get("names")
+    if not isinstance(names, list) or len(names) > MAX_PASSENGERS:
+        abort(400)
+    passengers, used = [], set()
+    for i, item in enumerate(names):
+        if not isinstance(item, dict):
+            abort(400)
+        seat = item.get("seatNum")
+        if seat is not None:
+            if type(seat) is not int or seat < 1 or seat in used:
+                abort(400)
+            used.add(seat)
+        passengers.append({
+            "position": i,
+            "name": text_field(item.get("name"), MAX_NAME),
+            "seat_num": seat,
+            "confirmed": item.get("confirmed") is True,
+        })
+    with Session(engine) as session, session.begin():
+        trip = find_trip(session, title, lock=True)
+        if trip is None:
+            abort(404)
+        if used and max(used) > trip.seat_count:
+            abort(400)
+        if not can_manage(trip):
+            # 탑승자 명단은 바꿀 수 없고 좌석만 지정할 수 있다
+            current = session.scalars(
+                select(Passenger.name).where(Passenger.trip_id == trip.id).order_by(Passenger.position)
+            ).all()
+            if [p["name"] for p in passengers] != current:
+                abort(409)
+        session.execute(delete(Passenger).where(Passenger.trip_id == trip.id))
+        session.add_all(Passenger(trip_id=trip.id, **p) for p in passengers)
+    return "", 204
+
+
+def set_admin(nickname):
+    with Session(engine) as session, session.begin():
+        member = session.scalar(select(Member).where(Member.nickname == nickname))
+        if member is None:
+            sys.exit(f"'{nickname}' 회원이 없습니다. 웹에서 먼저 가입하세요.")
+        member.role = ADMIN
+    print(f"'{nickname}' 회원을 관리자로 지정했습니다.")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1:
+        if len(sys.argv) != 3 or sys.argv[1] != "set-admin":
+            sys.exit("사용법: python app.py [set-admin 닉네임]")
+        set_admin(sys.argv[2])
+        sys.exit()
+
+    from waitress import serve
+
+    host = os.environ.get("HOST", "127.0.0.1")
+    port = int(os.environ.get("PORT", "8000"))
+    print(f"http://{host}:{port} 에서 실행 중 (종료: Ctrl+C)", flush=True)
+    serve(app, host=host, port=port)
