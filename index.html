@@ -1302,9 +1302,6 @@ async function openMembers(){
   members.forEach(m=>{
     const row=document.createElement('div'); row.className='member-row';
     const info=document.createElement('div'); info.textContent=m.nickname;
-    const phone=document.createElement('small');
-    phone.textContent=formatPhone(m.phone);
-    info.appendChild(phone);
     const sel=document.createElement('select');
     sel.setAttribute('aria-label',m.nickname+' 등급');
     for(const role in ROLE_NAMES) sel.add(new Option(ROLE_NAMES[role],role));

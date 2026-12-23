@@ -304,7 +304,8 @@ def get_members():
     if g.member.role != ADMIN:
         abort(403)
     with Session(engine) as session:
-        return jsonify([member_json(m) for m in session.scalars(select(Member).order_by(Member.nickname))])
+        members = session.scalars(select(Member).order_by(Member.nickname))
+        return jsonify([{"id": m.id, "nickname": m.nickname, "role": m.role} for m in members])
 
 
 @app.put("/api/members/<int:member_id>/role")
