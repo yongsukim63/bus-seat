@@ -256,6 +256,13 @@
 .member-row button{padding:8px 14px;border:none;border-radius:8px;background:#ef4444;color:#fff;font:inherit;font-weight:700;cursor:pointer;}
 .member-row small{display:block;color:var(--gray-500);}
 .member-row select{padding:8px;border-radius:8px;border:1.5px solid var(--gray-200);font:inherit;background:#fff;}
+#tripList{display:flex;flex-direction:column;gap:8px;max-height:42vh;overflow-y:auto;font-size:16px;color:var(--gray-500);}
+#tripList button{
+  flex-shrink:0;width:100%;padding:12px 16px;border-radius:14px;border:2px solid #d1d5db;background:#fff;cursor:pointer;
+  font:inherit;font-size:18px;font-weight:700;color:var(--gray-900);text-align:left;overflow-wrap:anywhere;
+}
+#tripList button:hover{border-color:var(--green);background:#e8f5f0;}
+#tripList small{display:block;margin-top:2px;font-size:14px;font-weight:400;color:var(--gray-500);}
 .setup-btn-sub{background:#fff;color:var(--green-dark);border:2px solid var(--green);}
 .setup-label{display:block;margin:0 0 6px 4px;font-size:16px;font-weight:700;color:var(--gray-700);}
 #seatCountInput{background:#fff;color:var(--gray-900);font-family:inherit;}
@@ -405,7 +412,7 @@
       <button class="setup-btn" id="menuEnter" onclick="setSetupMode('enter')">입장하기</button>
       <button class="setup-btn setup-btn-sub" id="menuCreate" onclick="setSetupMode('create')">산행만들기</button>
     </div>
-    <!-- 입장: 산행지만 / 만들기: 버스, 산행제목, 탑승지 -->
+    <!-- 입장: 산행 목록 / 만들기: 버스, 산행제목, 탑승지 -->
     <div id="tripForm" hidden>
     <div id="leaderNew" style="width:100%">
       <label class="setup-label" for="seatCountInput">버스</label>
@@ -416,19 +423,20 @@
         <option value="45">45인승 버스</option>
       </select>
     </div>
-    <div id="leaderOld" style="display:none;width:100%;padding:13px 18px;
-      border-radius:16px;background:#e8f5f0;border:2px solid #1D9E75;
-      font-size:18px;font-weight:700;color:#0F6E56;text-align:center;"></div>
-    <div>
-      <label class="setup-label" id="tripLabel" for="tripInput">산행제목</label>
+    <div id="tripPick">
+      <div class="stop-head"><span class="setup-label" style="margin-bottom:0">산행지</span>
+        <button class="link-btn" onclick="loadTripList()">↻ 새로고침</button></div>
+      <div id="tripList"></div>
+    </div>
+    <div id="titleNew">
+      <label class="setup-label" for="tripInput">산행제목</label>
       <input class="setup-input" id="tripInput" type="text" maxlength="100" placeholder="산행제목 입력">
     </div>
     <div id="stopsNew">
       <label class="setup-label" for="stopsInput">탑승지</label>
       <input class="setup-input" id="stopsInput" placeholder="예: 사당, 양재, 죽전">
     </div>
-    <button class="setup-btn" id="enterBtn" onclick="enterBusApp()">입장하기</button>
-    <button class="setup-btn" id="createBtn" onclick="enterBusApp()">산행만들기</button>
+    <button class="setup-btn" id="createBtn" onclick="createTrip()">산행만들기</button>
     <button class="link-btn" id="backBtn" onclick="setSetupMode('menu')">← 뒤로</button>
     </div>
     </div>
@@ -1106,28 +1114,7 @@ document.getElementById('nameInput').addEventListener('keydown',function(e){
   if(e.key==='Enter'){ e.preventDefault(); addName(); }
 });
 document.getElementById('tripInput').addEventListener('keydown',function(e){
-  if(e.key==='Enter'){ e.preventDefault(); enterBusApp(); }
-});
-
-// 버튼을 누르는 순간 아래의 blur 처리로 산행대장 칸이 나타나면 버튼이 움직여 클릭이 무시되므로, 포커스를 옮기지 않는다
-for(const id of ['enterBtn','createBtn']) document.getElementById(id).addEventListener('mousedown',e=>e.preventDefault());
-
-// 산행제목 blur → DB 조회 → 산행대장 자동 표시
-document.getElementById('tripInput').addEventListener('blur', async function(){
-  const v=this.value.trim(); if(!v||setupMode!=='enter') return;
-  try{
-    const r=await fetch(apiUrl('meta', v));
-    if(!r.ok) return;
-    const m=await r.json();
-    if(m&&m.leader){
-      showExistingTrip(m);
-    } else {
-      hideExistingTrip();
-    }
-  }catch(e){}
-});
-document.getElementById('tripInput').addEventListener('input',function(){
-  if(!this.value.trim()) hideExistingTrip();
+  if(e.key==='Enter'){ e.preventDefault(); createTrip(); }
 });
 
 // 초기 렌더
@@ -1135,15 +1122,6 @@ renderBus(); renderNames(); updateInfo();
 
 
 // ===== 산행 메타 =====
-function showExistingTrip(meta){
-  const d=document.getElementById('leaderOld');
-  d.style.display='block'; d.textContent=`🏔 산행대장: ${meta.leader} (${meta.seatCount}인승)`;
-}
-
-function hideExistingTrip(){
-  document.getElementById('leaderOld').style.display='none';
-}
-
 // 일반회원에게 산행대장 연락처 표시 (전화번호를 찾지 못하면 닉네임만)
 function showLeaderContact({leader,leaderPhone}){
   const box=document.getElementById('leaderContact');
@@ -1162,44 +1140,63 @@ function updateHeader({leader,trip,seatCount}){
       `🚌 행복한산행산악회 / ${leader} / ${trip} (${seatCount}인승)`;
 }
 
-// 입장 화면이면 기존 산행에 입장하고, 만들기 화면이면 새 산행을 만들고 입장한다
-async function enterBusApp(){
-  const create=setupMode==='create';
-  const tripVal=document.getElementById('tripInput').value.trim();
-  if(!tripVal){ alert(create?'산행제목을 입력해주세요.':'산행지를 입력해주세요.'); return; }
-  let meta=null;
+// 산행만들기: 새 산행을 만들고 입장한다 (산행대장·관리자만, 서버에서도 검사)
+async function createTrip(){
+  const title=document.getElementById('tripInput').value.trim();
+  if(!title){ alert('산행제목을 입력해주세요.'); return; }
   try{
-    const r=await fetch(apiUrl('meta', tripVal));
+    const r=await fetch(apiUrl('meta', title));
+    if(!r.ok) throw new Error('HTTP '+r.status);
+    if(await r.json()){ alert('이미 있는 산행제목입니다. 다른 제목을 입력하거나, 뒤로 가서 입장하기를 눌러 주세요.'); return; }
+  }catch(e){ alert('네트워크 오류'); return; }
+  const stopList=parseStops(document.getElementById('stopsInput').value);
+  if(!stopList) return;
+  if(!confirm(`'${title}' 산행을 새로 만들까요?\n탑승지: ${stopList.join(' → ')||'목록 없음'}`)) return;
+  let meta;
+  try{
+    const r=await sendJson('PUT', apiUrl('meta', title), {seatCount:Number(document.getElementById('seatCountInput').value),stops:stopList});
+    if(!r.ok) throw new Error('HTTP '+r.status);
+    meta=await r.json();
+  }catch(e){ alert('저장 오류'); return; }
+  await openTrip(meta);
+}
+
+// 입장하기: 모든 산행을 보여 주고, 누르면 입장한다
+async function loadTripList(){
+  const box=document.getElementById('tripList');
+  let trips;
+  try{
+    const r=await fetch('/api/open-trips');
+    if(r.status===401){ location.reload(); return; }
+    if(!r.ok) throw new Error('HTTP '+r.status);
+    trips=await r.json();
+  }catch(e){ box.textContent='산행 목록을 불러오지 못했습니다. 새로고침을 눌러 주세요.'; return; }
+  if(!trips.length){ box.textContent='아직 만들어진 산행이 없습니다.'; return; }
+  box.replaceChildren(...trips.map(t=>{
+    const btn=document.createElement('button'), detail=document.createElement('small');
+    btn.dataset.trip=t.trip; btn.textContent=`${t.trip}(${t.leader})`;
+    detail.textContent=`${t.seatCount}인승 · 좌석 ${t.seated}/${t.seatCount}`;
+    btn.append(detail);
+    btn.addEventListener('click',()=>enterTrip(t.trip));
+    return btn;
+  }));
+}
+
+async function enterTrip(title){
+  let meta;
+  try{
+    const r=await fetch(apiUrl('meta', title));
     if(!r.ok) throw new Error('HTTP '+r.status);
     meta=await r.json();
   }catch(e){ alert('네트워크 오류'); return; }
+  if(!meta){ alert('삭제된 산행입니다. 다른 산행을 골라 주세요.'); loadTripList(); return; }
+  await openTrip(meta);
+}
 
-  if(create && meta){ alert('이미 있는 산행제목입니다. 다른 제목을 입력하거나, 뒤로 가서 입장하기를 눌러 주세요.'); return; }
-  if(!create && !meta){
-    alert(canCreateTrip()?'없는 산행입니다. 새로 만들려면 뒤로 가서 산행만들기를 눌러 주세요.':'없는 산행입니다. 산행지를 확인해 주세요.');
-    return;
-  }
-  if(create){
-    // 신규 산행 → 산행대장·관리자만 개설 가능 (서버에서도 검사, 개설한 사람이 산행대장)
-    const stopList=parseStops(document.getElementById('stopsInput').value);
-    if(!stopList) return;
-    if(!confirm(`'${tripVal}' 산행을 새로 만들까요?\n탑승지: ${stopList.join(' → ')||'목록 없음'}`)) return;
-    meta={seatCount:Number(document.getElementById('seatCountInput').value),stops:stopList};
-    try{
-      const r=await fetch(apiUrl('meta', tripVal),{
-        method:'PUT',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify(meta)
-      });
-      if(!r.ok) throw new Error('HTTP '+r.status);
-      meta=await r.json();
-    }catch(e){ alert('저장 오류'); return; }
-  } else {
-    // 기존 산행 → 산행대장 자동 표시 (버튼 클릭 시에도 즉시 반영)
-    showExistingTrip(meta);
-  }
-
+// 버스 화면을 연다
+async function openTrip(meta){
   layout=buildLayout(meta.seatCount);
-  currentTrip=tripVal;
+  currentTrip=meta.trip;
   canManage=meta.canManage;
   for(const id of ['nameInputRow','resetBtn']) document.getElementById(id).style.display=canManage?'':'none';
   setStops(meta.stops);
@@ -1216,7 +1213,6 @@ async function enterBusApp(){
 // ===== 회원 =====
 const ROLE_NAMES={admin:'관리자',leader:'산행대장',member:'일반회원'};
 let signupMode=false;
-let setupMode='enter';
 
 function canCreateTrip(){ return !!me && me.role!=='member'; }
 
@@ -1234,18 +1230,14 @@ function showSetup(){
   setSetupMode(canCreateTrip()?'menu':'enter');
 }
 
-// 첫 화면 전환. menu: 입장/만들기 선택, enter: 산행지 칸 하나, create: 버스·산행제목·탑승지
+// 첫 화면 전환. menu: 입장/만들기 선택, enter: 산행 목록, create: 버스·산행제목·탑승지
 function setSetupMode(mode){
-  setupMode=mode;
-  const creating=mode==='create', word=creating?'산행제목':'산행지';
   document.getElementById('tripMenu').hidden=mode!=='menu';
   document.getElementById('tripForm').hidden=mode==='menu';
-  for(const id of ['leaderNew','stopsNew','createBtn']) document.getElementById(id).style.display=creating?'':'none';
-  document.getElementById('enterBtn').style.display=creating?'none':'';
+  for(const id of ['leaderNew','titleNew','stopsNew','createBtn']) document.getElementById(id).style.display=mode==='create'?'':'none';
+  document.getElementById('tripPick').style.display=mode==='enter'?'':'none';
   document.getElementById('backBtn').style.display=canCreateTrip()?'':'none';
-  document.getElementById('tripLabel').textContent=word;
-  document.getElementById('tripInput').placeholder=word+' 입력';
-  hideExistingTrip();
+  if(mode==='enter') loadTripList();
 }
 
 function setSignupMode(on){

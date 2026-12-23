@@ -339,6 +339,19 @@ def get_trips():
                         for t, n in rows])
 
 
+@app.get("/api/open-trips")
+def get_open_trips():
+    """입장할 산행을 고르는 목록. 로그인한 회원이면 모든 산행을 볼 수 있다."""
+    with Session(engine) as session:
+        rows = session.execute(
+            select(Trip, func.count(Passenger.seat_num))
+            .outerjoin(Passenger, Passenger.trip_id == Trip.id)
+            .group_by(Trip.id).order_by(Trip.id.desc())
+        ).all()
+        return jsonify([{"trip": t.title, "leader": t.leader, "seatCount": t.seat_count, "seated": n}
+                        for t, n in rows])
+
+
 @app.delete("/api/trips")
 def delete_trip():
     """산행과 탑승자 명단을 지운다. 되돌릴 수 없다. 관리자와 그 산행의 산행대장만 할 수 있다."""
