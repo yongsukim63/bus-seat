@@ -137,6 +137,10 @@
     border:1px solid var(--gray-200);
   }
   .right-panel{flex:1;display:flex;flex-direction:column;min-width:0;min-height:0;}
+  #seatNotice{
+    flex:none;margin-bottom:8px;padding:10px 12px;border-radius:7px;text-align:center;
+    background:#fef3c7;border:2px solid #d97706;color:#92400e;font-size:16px;font-weight:700;line-height:1.4;
+  }
   .bus-card{
     background:#fff;border-radius:var(--radius);padding:10px;box-shadow:var(--shadow);
     flex:1;display:flex;flex-direction:column;min-height:0;
@@ -514,7 +518,8 @@
       </div>
     </div>
     <div class="right-panel">
-      <div class="bus-card">
+      <div class="bus-card" id="busCard">
+        <div id="seatNotice" role="status" hidden>아직 좌석이 지정되지 않았습니다.<br>👇 앉을 빈 좌석을 눌러 주세요.</div>
         <svg id="busSvg" xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="xMidYMid meet"></svg>
       </div>
     </div>
@@ -793,7 +798,7 @@ async function chooseStop(stop) {
   if(i<0) {
     chosenStop=stop; showStopRoute(); updateInfo();
     if(canManage && !isTripLeader) document.getElementById('stopSelect').value=stop;
-    else showToast(`${stop} 선택. 이제 빈 좌석을 누르세요.`);
+    else { showToast(`${stop} 선택. 이제 빈 좌석을 누르세요.`); scrollToBus(); }
     return;
   }
   if(stopOf(i)===stop) return;
@@ -878,10 +883,23 @@ function typeStop(message) {
   return stop;
 }
 
+// 본인 좌석을 정해야 하는 사람(회원·산행대장)에게 지정할 때까지 안내한다. 관리만 하는 관리자에게는 띄우지 않는다
+function showSeatNotice() {
+  const mine=names[myIndex()], full=Object.keys(seatMap).length>=layout.seats.length;
+  document.getElementById('seatNotice').hidden=!currentTrip || (canManage && !isTripLeader) || !!(mine && mine.seatNum) || activeIdx!==null || full;
+}
+
+// 스마트폰 세로 화면에서는 좌석 배치도가 아래에 있으므로 보이게 옮긴다
+function scrollToBus() {
+  if(matchMedia('(max-width:900px) and (orientation:portrait)').matches)
+    document.getElementById('busCard').scrollIntoView({behavior:'smooth', block:'start'});
+}
+
 // 산행을 만든 대장이 바로 탑승지를 정하고 좌석을 누르게 한다
 async function startMySeat() {
   const stop=stops.length ? await askStop('산행을 만들었습니다. 내 탑승지를 고르세요.', '')
     : typeStop('산행을 만들었습니다. 내 탑승지를 입력하세요.');
+  scrollToBus();
   if(!stop) return; // 나중에 빈 좌석을 눌러 정할 수 있다
   newTripStop=stop;
   if(stops.includes(stop)) { chosenStop=stop; showStopRoute(); }
@@ -902,7 +920,7 @@ async function chooseMySeat(seatNum) {
     if(stop === null) return;
     body.stop = stop;
   } else if(i < 0) {
-    body.stop = typeStop(`${seatNum}번 좌석으로 등록합니다. 탑승지를 입력하세요.`);
+    body.stop = typeStop(`${seatNum}번을 내 좌석으로 등록합니다. 탑승지를 입력하세요.`);
     if(!body.stop) return;
   } else {
     const now = names[i].seatNum;
@@ -1039,8 +1057,9 @@ function updateInfo(msg) {
     info.textContent=mine&&mine.seatNum ? `내 좌석: ${mine.seatNum}번. 바꾸려면 다른 빈 좌석을 누르세요.` : '앉을 빈 좌석을 누르면 내 좌석으로 지정됩니다.';
     return;
   }
-  if(confirmed===total) { info.textContent='모든 탑승자('+total+'명) 배치 완료! 🎉'; return; }
-  info.textContent='이름 터치 후 좌석 선택 ('+confirmed+'/'+total+' 완료)';
+  const hint=myIndex()<0 ? ' 내 좌석은 빈 좌석을 누르면 지정됩니다.' : '';
+  if(confirmed===total) { info.textContent='모든 탑승자('+total+'명) 배치 완료! 🎉'+hint; return; }
+  info.textContent='이름 터치 후 좌석 선택 ('+confirmed+'/'+total+' 완료)'+hint;
 }
 
 function formatPhone(p) { return p.replace(/^(\d{3})(\d{3,4})(\d{4})$/,'$1-$2-$3'); }
@@ -1109,6 +1128,7 @@ function renderNames() {
 }
 
 function renderBus() {
+  showSeatNotice();
   const svg=document.getElementById('busSvg');
   svg.innerHTML='';
   const SVG_W=layout.width, SVG_H=layout.height, X_R=layout.xR;
@@ -1187,7 +1207,7 @@ function renderBus() {
     g.addEventListener('click',()=>{
       if(activeIdx!==null) selectSeat(seat.num);
       else if(hasOwner) selectPerson(ownerIdx);
-      else if(!canManage || isTripLeader) chooseMySeat(seat.num);
+      else chooseMySeat(seat.num);
     });
     svg.appendChild(g);
   });
