@@ -8,11 +8,9 @@ import secrets
 import sys
 import threading
 import time
-import urllib.request
 from pathlib import Path
-from urllib.parse import urlencode
 
-from flask import Flask, abort, g, jsonify, redirect, request, send_from_directory, session as login_session
+from flask import Flask, abort, g, jsonify, request, send_from_directory, session as login_session
 from sqlalchemy import (
     Boolean, ForeignKey, Integer, String, UniqueConstraint, create_engine, delete, func, inspect, select, text, update,
 )
@@ -37,19 +35,6 @@ LOGIN_LIMIT, LOGIN_WINDOW = 5, 300  # 300초 안에 5번 틀리면 로그인을 
 ADMIN, LEADER, MEMBER = "admin", "leader", "member"  # 관리자, 산행대장, 일반회원
 ROLES = (ADMIN, LEADER, MEMBER)
 
-# 네이버 로그인. 네이버 개발자센터에서 발급·등록한 값이며, 모두 비어 있으면 이 기능을 쓰지 않는다
-NAVER_CLIENT_ID = os.environ.get("NAVER_CLIENT_ID", "")
-NAVER_CLIENT_SECRET = os.environ.get("NAVER_CLIENT_SECRET", "")
-NAVER_CALLBACK_URL = os.environ.get("NAVER_CALLBACK_URL", "")  # 예: https://주소/naver/callback
-NAVER_ENABLED = bool(NAVER_CLIENT_ID and NAVER_CLIENT_SECRET and NAVER_CALLBACK_URL)
-if not NAVER_ENABLED and (NAVER_CLIENT_ID or NAVER_CLIENT_SECRET or NAVER_CALLBACK_URL):
-    raise RuntimeError("NAVER_CLIENT_ID, NAVER_CLIENT_SECRET, NAVER_CALLBACK_URL을 모두 지정하세요.")
-NAVER_ONLY_SIGNUP = os.environ.get("NAVER_ONLY_SIGNUP") == "1"  # 네이버로만 가입할 수 있게 한다. 로그인은 그대로다
-if NAVER_ONLY_SIGNUP and not NAVER_ENABLED:
-    raise RuntimeError("NAVER_ONLY_SIGNUP=1을 쓰려면 네이버 로그인을 먼저 설정하세요.")
-NAVER_WINDOW = 600  # 네이버 로그인과 이어지는 가입·연결을 마쳐야 하는 시간(초)
-NO_PASSWORD = "naver:"  # 네이버로만 로그인하는 회원의 password_hash 앞부분. 어떤 비밀번호와도 맞지 않는다
-
 
 class Base(DeclarativeBase):
     pass
@@ -62,7 +47,6 @@ class Member(Base):
     password_hash: Mapped[str] = mapped_column(String(255))  # 관리자가 비밀번호를 삭제하면 빈 문자열
     phone: Mapped[str] = mapped_column(String(11))  # 숫자만 저장
     role: Mapped[str] = mapped_column(String(10), default=MEMBER)
-    naver_id: Mapped[str | None] = mapped_column(String(100), unique=True)  # 네이버가 주는 식별값(아이디가 아님)
 
 
 class Trip(Base):
@@ -103,11 +87,7 @@ def add_missing_columns():
         "stops": "VARCHAR(500)",
     }
     existing = {c["name"] for c in inspect(engine).get_columns("trips")}
-    member_columns = {c["name"] for c in inspect(engine).get_columns("members")}
     with engine.begin() as conn:
-        if "naver_id" not in member_columns:
-            conn.execute(text("ALTER TABLE members ADD COLUMN naver_id VARCHAR(100)"))
-            conn.execute(text("CREATE UNIQUE INDEX uq_members_naver_id ON members (naver_id)"))
         for name, definition in columns.items():
             if name not in existing:
                 conn.execute(text(f"ALTER TABLE trips ADD COLUMN {name} {definition}"))
@@ -169,8 +149,7 @@ app.config.update(
     MAX_CONTENT_LENGTH=256 * 1024,
     SESSION_COOKIE_SAMESITE="Lax",
 )
-PUBLIC_ENDPOINTS = {"index", "logo", "signup", "login", "set_password", "logout", "get_me",
-                    "naver_status", "naver_start", "naver_callback"}
+PUBLIC_ENDPOINTS = {"index", "logo", "signup", "login", "set_password", "logout", "get_me"}
 
 
 def session_check(member):
@@ -188,9 +167,9 @@ def tab_id():
     return tab if re.fullmatch(r"[0-9a-f]{16}", tab) else None
 
 
-def remember_tab(login, tab=None):
+def remember_tab(login):
     """이 탭의 로그인 [회원 id, check]을 기록한다. None이면 로그아웃한 탭이다."""
-    if tab := tab or tab_id():
+    if tab := tab_id():
         tabs = {k: v for k, v in login_session.get("tabs", {}).items() if k != tab}
         tabs[tab] = login
         login_session["tabs"] = dict(list(tabs.items())[-MAX_TABS:])
@@ -202,10 +181,10 @@ def last_login():
     return None
 
 
-def start_login(member, tab=None):
+def start_login(member):
     login_session["member_id"] = member.id
     login_session["check"] = session_check(member)
-    remember_tab(last_login(), tab)
+    remember_tab(last_login())
 
 
 def end_login():
@@ -320,19 +299,7 @@ def logo():
 
 
 def member_json(member):
-    return {"id": member.id, "nickname": member.nickname, "phone": member.phone, "role": member.role,
-            "naver": member.naver_id is not None, "hasPassword": has_password(member)}
-
-
-def has_password(member):
-    return bool(member.password_hash) and not member.password_hash.startswith(NO_PASSWORD)
-
-
-def no_password():
-    """비밀번호 없이 네이버로만 로그인하는 회원의 password_hash.
-
-    빈 문자열로 두면 전화번호를 아는 사람이 비밀번호를 정할 수 있으므로(set_password) 임의의 값을 넣는다."""
-    return NO_PASSWORD + secrets.token_hex(16)
+    return {"id": member.id, "nickname": member.nickname, "phone": member.phone, "role": member.role}
 
 
 def password_field(value):
@@ -358,22 +325,15 @@ def get_me():
 
 @app.post("/api/signup")
 def signup():
-    """누구나 가입할 수 있고, 등급은 항상 일반회원으로 시작한다.
-
-    네이버로 로그인한 뒤 가입하면(naver) 비밀번호를 정하지 않는다."""
+    """누구나 가입할 수 있고, 등급은 항상 일반회원으로 시작한다."""
     data = json_object()
     nickname = text_field(data.get("nickname"), MAX_NICKNAME)
     if "/" in nickname:  # '/'는 닉네임/탑승지 구분자
         abort(400)
     phone = phone_field(data.get("phone"))
-    if data.get("naver") is True:
-        naver_id, password_hash = pending_naver()["id"], no_password()
-    elif NAVER_ONLY_SIGNUP:
-        abort(403)
-    else:
-        naver_id, password_hash = None, generate_password_hash(password_field(data.get("password")))
     member = Member(
-        nickname=nickname, phone=phone, role=MEMBER, password_hash=password_hash, naver_id=naver_id,
+        nickname=nickname, phone=phone, role=MEMBER,
+        password_hash=generate_password_hash(password_field(data.get("password"))),
     )
     with Session(engine) as session:
         session.add(member)
@@ -381,8 +341,6 @@ def signup():
             session.commit()
         except IntegrityError:  # 이미 있는 닉네임
             abort(409)
-        if naver_id:
-            login_session.pop("naver_new", None)
         start_login(member)
         return jsonify(member_json(member)), 201
 
@@ -453,127 +411,6 @@ def set_password():
             login_attempts.pop(member.id, None)
         start_login(member)
         return jsonify(member_json(member))
-
-
-# 네이버 로그인 순서: naver_start -> 네이버 화면 -> naver_callback.
-# 연결된 회원이 있으면 바로 로그인한다. 없으면 네이버 식별값을 쿠키의 "naver_new"에 잠시 두고,
-# 화면에서 새로 가입하거나(signup) 로그인한 회원에 연결한다(naver_link).
-def pending_naver():
-    new = login_session.get("naver_new")
-    if not new or time.time() - new["at"] > NAVER_WINDOW:
-        abort(410)
-    return new
-
-
-@app.get("/api/naver")
-def naver_status():
-    """네이버 로그인을 쓸 수 있는지와, 가입이나 연결을 기다리는 네이버 별명"""
-    new = login_session.get("naver_new")
-    waiting = new and time.time() - new["at"] <= NAVER_WINDOW
-    return jsonify({"enabled": NAVER_ENABLED, "onlySignup": NAVER_ONLY_SIGNUP,
-                    "nickname": new["nickname"] if waiting else None})
-
-
-@app.post("/api/naver/start")
-def naver_start():
-    """네이버 로그인 화면의 주소를 만든다. 네이버에서 돌아왔을 때 이어 갈 탭과 산행을 기억한다."""
-    if not NAVER_ENABLED:
-        abort(404)
-    trip = json_object().get("trip")
-    if trip is not None:
-        trip = text_field(trip, MAX_TITLE)
-    state = secrets.token_urlsafe(24)
-    login_session.pop("naver_new", None)
-    login_session["naver"] = {"state": state, "tab": tab_id(), "trip": trip, "at": time.time(),
-                              "member": g.member.id if g.member else None}
-    return jsonify({"url": "https://nid.naver.com/oauth2.0/authorize?" + urlencode({
-        "response_type": "code", "client_id": NAVER_CLIENT_ID,
-        "redirect_uri": NAVER_CALLBACK_URL, "state": state})})
-
-
-def naver_json(naver_request):
-    with urllib.request.urlopen(naver_request, timeout=10) as response:
-        return json.load(response)
-
-
-def naver_profile(code, state):
-    """네이버가 준 일회용 code로 회원의 식별값과 별명을 받는다. 접근 토큰은 저장하지 않는다."""
-    token = naver_json(urllib.request.Request("https://nid.naver.com/oauth2.0/token", data=urlencode({
-        "grant_type": "authorization_code", "client_id": NAVER_CLIENT_ID,
-        "client_secret": NAVER_CLIENT_SECRET, "code": code, "state": state}).encode()))
-    if "access_token" not in token:  # 실패해도 200으로 응답할 수 있다
-        raise ValueError(f"토큰 발급 실패: {token.get('error')}")
-    profile = naver_json(urllib.request.Request(
-        "https://openapi.naver.com/v1/nid/me", headers={"Authorization": f"Bearer {token['access_token']}"}))
-    if profile.get("resultcode") != "00":
-        raise ValueError(f"프로필 조회 실패: {profile.get('resultcode')}")
-    naver_id, nickname = profile["response"]["id"], profile["response"].get("nickname") or ""
-    if not isinstance(naver_id, str) or not 0 < len(naver_id) <= 100:
-        raise ValueError("식별값이 올바르지 않음")
-    return naver_id, nickname.replace("/", "").strip()[:MAX_NICKNAME]
-
-
-@app.get("/naver/callback")
-def naver_callback():
-    started = login_session.pop("naver", None)
-
-    def back(result=None):
-        params = {"trip": started and started["trip"], "naver": result}
-        query = urlencode({k: v for k, v in params.items() if v})
-        return redirect("/?" + query if query else "/")
-
-    # state가 다르면 이 브라우저에서 시작한 로그인이 아니다
-    if (not NAVER_ENABLED or not started or time.time() - started["at"] > NAVER_WINDOW
-            or not secrets.compare_digest(request.args.get("state", "").encode(), started["state"].encode())):
-        return back("expired")
-    code = request.args.get("code")
-    if not code:  # 네이버 화면에서 취소하거나 동의하지 않음
-        return back("cancel")
-    try:
-        naver_id, nickname = naver_profile(code, started["state"])
-    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
-        app.logger.warning("네이버 로그인 실패: %s", e)
-        return back("error")
-    with Session(engine) as session:
-        member = session.scalar(select(Member).where(Member.naver_id == naver_id))
-        if member is None:
-            login_session["naver_new"] = {"id": naver_id, "nickname": nickname, "at": time.time()}
-            return back("new")
-        if started["member"] is not None:  # 로그인한 회원이 연결하려 했는데 이미 연결된 네이버 계정
-            return back(None if started["member"] == member.id else "used")
-        if not member.password_hash:  # 비밀번호가 삭제된 회원: 전화번호로 새로 정할 필요가 없어졌다
-            member.password_hash = no_password()
-            session.commit()
-        start_login(member, started["tab"])
-    return back()
-
-
-@app.post("/api/naver/link")
-def naver_link():
-    """로그인한 회원에 방금 로그인한 네이버 계정을 연결한다."""
-    naver_id = pending_naver()["id"]
-    with Session(engine) as session:
-        try:
-            changed = session.execute(
-                update(Member).where(Member.id == g.member.id, Member.naver_id.is_(None))
-                .values(naver_id=naver_id)).rowcount
-            session.commit()
-        except IntegrityError:  # 다른 회원에 연결된 네이버 계정
-            abort(409)
-    if not changed:
-        abort(409)
-    login_session.pop("naver_new", None)
-    return "", 204
-
-
-@app.delete("/api/naver/link")
-def naver_unlink():
-    """네이버 연결을 끊는다. 비밀번호가 없으면 로그인할 방법이 없어지므로 끊을 수 없다."""
-    if not has_password(g.member):
-        abort(409)
-    with Session(engine) as session, session.begin():
-        session.execute(update(Member).where(Member.id == g.member.id).values(naver_id=None))
-    return "", 204
 
 
 @app.post("/api/logout")
@@ -654,16 +491,15 @@ def remove_member(session, member):
 
 @app.delete("/api/me")
 def withdraw():
-    """회원 탈퇴. 본인 확인을 위해 비밀번호를 다시 받는다(네이버로만 로그인하는 회원 제외). 되돌릴 수 없다."""
+    """회원 탈퇴. 본인 확인을 위해 비밀번호를 다시 받는다. 되돌릴 수 없다."""
     password = json_object().get("password")
-    if has_password(g.member):
-        if not isinstance(password, str) or len(password) > MAX_PASSWORD:
-            abort(400)
-        limit_login(g.member.id)
-        if not check_password_hash(g.member.password_hash, password):
-            abort(403)
-        with login_lock:
-            login_attempts.pop(g.member.id, None)
+    if not isinstance(password, str) or len(password) > MAX_PASSWORD:
+        abort(400)
+    limit_login(g.member.id)
+    if not check_password_hash(g.member.password_hash, password):
+        abort(403)
+    with login_lock:
+        login_attempts.pop(g.member.id, None)
     with seat_lock, Session(engine) as session, session.begin():
         member = session.get(Member, g.member.id)
         if member is None:

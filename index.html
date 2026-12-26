@@ -288,7 +288,6 @@
   font-weight:700;
   cursor:pointer;
 }
-.naver-btn{background:#03C75A;}
 .warning-text{
   color:#b91c1c;
   font-family:"궁서","Gungsuh",serif;
@@ -426,14 +425,12 @@
       <div class="setup-msg" id="authMsg" role="alert"></div>
       <button class="setup-btn" id="authBtn">로그인</button>
       <button class="link-btn" id="authToggle" type="button">처음이신가요? 회원가입</button>
-      <button class="setup-btn naver-btn" id="naverBtn" type="button" onclick="startNaver()" hidden>네이버 로그인</button>
     </form>
     <div id="tripBox" hidden>
     <div class="user-row">
       <strong id="userLabel"></strong>
       <button class="link-btn" id="memberBtn" onclick="openMembers()">회원 관리</button>
       <button class="link-btn" id="tripsBtn" onclick="openTrips()">산행 관리</button>
-      <button class="link-btn" id="naverLinkBtn" onclick="toggleNaverLink()">네이버 연결</button>
       <button class="link-btn" onclick="logout()">로그아웃</button>
       <button class="link-btn" onclick="openWithdraw()">회원 탈퇴</button>
     </div>
@@ -1336,8 +1333,7 @@ async function openTrip(meta){
 
 // ===== 회원 =====
 const ROLE_NAMES={admin:'관리자',leader:'산행대장',member:'일반회원'};
-let authMode='login'; // login, signup: 회원가입, reset: 관리자가 비밀번호를 삭제해 새로 설정, naver: 네이버로 가입
-let naver={enabled:false,nickname:null}; // nickname: 가입이나 연결을 기다리는 네이버 별명 (없으면 null)
+let authMode='login'; // login, signup: 회원가입, reset: 관리자가 비밀번호를 삭제해 새로 설정
 
 function canCreateTrip(){ return !!me && me.role!=='member'; }
 
@@ -1350,7 +1346,6 @@ function showSetup(){
   document.getElementById('tripBox').hidden=!me;
   if(!me) return;
   document.getElementById('userLabel').textContent=`${me.nickname} (${ROLE_NAMES[me.role]})`;
-  showNaverLink();
   document.getElementById('memberBtn').style.display=me.role==='admin'?'':'none';
   document.getElementById('tripsBtn').style.display=canCreateTrip()?'':'none';
   setSetupMode(canCreateTrip()?'menu':'enter');
@@ -1370,84 +1365,19 @@ function setSetupMode(mode){
 
 function setAuthMode(mode){
   authMode=mode;
-  const on=mode!=='login', needPw=mode!=='naver', pw2=document.getElementById('authPw2');
-  pw2.hidden=!on||!needPw; pw2.required=on&&needPw; pw2.value='';
+  const on=mode!=='login', pw2=document.getElementById('authPw2');
+  pw2.hidden=!on; pw2.required=on; pw2.value='';
   const pw=document.getElementById('authPw'), phone=document.getElementById('authPhone');
   phone.hidden=!on; phone.required=on;
-  pw.hidden=!needPw; pw.required=on&&needPw;
-  document.getElementById('naverBtn').hidden=!naver.enabled||naver.nickname!==null||mode==='reset';
-  pw.placeholder={login:'비밀번호',signup:'비밀번호 (8자 이상)',reset:'새 비밀번호 (8자 이상)',naver:''}[mode];
+  pw.required=on;
+  pw.placeholder={login:'비밀번호',signup:'비밀번호 (8자 이상)',reset:'새 비밀번호 (8자 이상)'}[mode];
   phone.placeholder=mode==='reset'?'가입한 전화번호 (본인 확인)':'전화번호 (010-1234-5678)';
   pw.autocomplete=on?'new-password':'current-password';
-  document.getElementById('authBtn').textContent={login:'로그인',signup:'회원가입',reset:'비밀번호 설정',naver:'네이버로 가입'}[mode];
-  document.getElementById('authToggle').textContent={login:'처음이신가요? 회원가입',signup:'이미 회원이신가요? 로그인',reset:'← 로그인으로 돌아가기',naver:'이미 회원이신가요? 로그인해서 네이버 연결'}[mode];
-  if(mode==='login'&&(naver.nickname!==null||naver.onlySignup)) document.getElementById('authToggle').textContent='처음이신가요? 네이버로 가입';
+  document.getElementById('authBtn').textContent={login:'로그인',signup:'회원가입',reset:'비밀번호 설정'}[mode];
+  document.getElementById('authToggle').textContent={login:'처음이신가요? 회원가입',signup:'이미 회원이신가요? 로그인',reset:'← 로그인으로 돌아가기'}[mode];
   document.getElementById('authMsg').textContent='';
 }
-document.getElementById('authToggle').addEventListener('click',()=>{
-  if(authMode!=='login') setAuthMode('login');
-  else if(naver.nickname!==null) setAuthMode('naver');
-  else if(naver.onlySignup) startNaver(); // 네이버로만 가입할 수 있다
-  else setAuthMode('signup');
-});
-
-// ===== 네이버 로그인 =====
-async function startNaver(){
-  try{
-    const r=await sendJson('POST','/api/naver/start',{trip:new URLSearchParams(location.search).get('trip')});
-    if(!r.ok) throw new Error('HTTP '+r.status);
-    location.href=(await r.json()).url;
-  }catch(e){ alert('네이버 로그인을 시작하지 못했습니다. 잠시 뒤 다시 시도해 주세요.'); }
-}
-
-// 네이버에서 돌아온 결과를 처리한다. 연결된 회원이면 서버가 이미 로그인시켰으므로 할 일이 없다
-async function finishNaver(){
-  const params=new URLSearchParams(location.search), result=params.get('naver');
-  if(!result) return;
-  params.delete('naver');
-  history.replaceState(null,'',String(params)?'/?'+params:'/');
-  const text={cancel:'네이버 로그인을 취소했습니다.',used:'이미 다른 회원에 연결된 네이버 계정입니다.',
-    error:'네이버에서 정보를 받지 못했습니다. 다시 시도해 주세요.',
-    expired:'네이버 로그인을 확인하지 못했습니다. 다시 시도해 주세요.'}[result];
-  if(text) alert(text);
-  else if(result==='new'&&naver.nickname===null) alert('네이버 로그인 시간이 지났습니다. 다시 시도해 주세요.');
-  else if(result==='new'&&me) await linkNaver();
-  else if(result==='new'){
-    setAuthMode('naver');
-    document.getElementById('authNick').value=naver.nickname;
-    document.getElementById('authMsg').textContent='산악회에서 쓰는 닉네임과 전화번호를 확인해 주세요.';
-  }
-}
-
-// 네이버 로그인을 마친 뒤 로그인한 회원에 연결한다
-async function linkNaver(){
-  const name=naver.nickname; naver.nickname=null;
-  if(!confirm(`네이버 계정${name?` '${name}'`:''}을(를) '${me.nickname}' 회원에 연결할까요?\n다음부터 이 네이버 계정으로 로그인할 수 있습니다.`)) return;
-  try{
-    const r=await fetch('/api/naver/link',{method:'POST'});
-    if(r.status===409){ alert('이미 네이버에 연결된 회원이거나, 다른 회원에 연결된 네이버 계정입니다.'); return; }
-    if(r.status===410){ alert('네이버 로그인 시간이 지났습니다. 다시 시도해 주세요.'); return; }
-    if(!r.ok) throw new Error('HTTP '+r.status);
-    me.naver=true; showNaverLink(); showToast('네이버 계정을 연결했습니다.');
-  }catch(e){ alert('네이버 계정을 연결하지 못했습니다.'); }
-}
-
-function showNaverLink(){
-  const btn=document.getElementById('naverLinkBtn');
-  // 비밀번호가 없는 회원은 연결을 끊으면 로그인할 수 없으므로 표시하지 않는다
-  btn.style.display=naver.enabled&&(!me.naver||me.hasPassword)?'':'none';
-  btn.textContent=me.naver?'네이버 연결 끊기':'네이버 연결';
-}
-
-async function toggleNaverLink(){
-  if(!me.naver){ startNaver(); return; }
-  if(!confirm('네이버 연결을 끊을까요?\n다음부터 닉네임과 비밀번호로 로그인합니다.')) return;
-  try{
-    const r=await fetch('/api/naver/link',{method:'DELETE'});
-    if(!r.ok) throw new Error('HTTP '+r.status);
-    me.naver=false; showNaverLink();
-  }catch(e){ alert('네이버 연결을 끊지 못했습니다.'); }
-}
+document.getElementById('authToggle').addEventListener('click',()=>setAuthMode(authMode==='login'?'signup':'login'));
 
 document.getElementById('authBox').addEventListener('submit',async function(e){
   e.preventDefault();
@@ -1457,14 +1387,13 @@ document.getElementById('authBox').addEventListener('submit',async function(e){
   if(authMode!=='login'){
     body.phone=document.getElementById('authPhone').value.replace(/[\s-]/g,'');
     if(!body.nickname||body.nickname.includes('/')){ msg.textContent="닉네임을 확인해 주세요. '/'는 쓸 수 없습니다."; return; }
-    if(authMode==='naver'){ delete body.password; body.naver=true; }
-    else if(body.password.length<8){ msg.textContent='비밀번호는 8자 이상이어야 합니다.'; return; }
-    else if(body.password!==document.getElementById('authPw2').value){ msg.textContent='비밀번호와 비밀번호 확인이 서로 다릅니다.'; return; }
+    if(body.password.length<8){ msg.textContent='비밀번호는 8자 이상이어야 합니다.'; return; }
+    if(body.password!==document.getElementById('authPw2').value){ msg.textContent='비밀번호와 비밀번호 확인이 서로 다릅니다.'; return; }
     if(!/^01[0-9]{8,9}$/.test(body.phone)){ msg.textContent='휴대전화 번호를 확인해 주세요.'; return; }
   }
   btn.disabled=true;
   try{
-    const r=await sendJson('POST',{login:'/api/login',signup:'/api/signup',reset:'/api/password',naver:'/api/signup'}[authMode],body);
+    const r=await sendJson('POST',{login:'/api/login',signup:'/api/signup',reset:'/api/password'}[authMode],body);
     if(r.status===409&&authMode==='login'){ // 관리자가 비밀번호를 삭제함
       setAuthMode('reset');
       document.getElementById('authPw').value='';
@@ -1472,14 +1401,12 @@ document.getElementById('authBox').addEventListener('submit',async function(e){
       document.getElementById('authPw').focus();
     }
     else if(r.status===409&&authMode==='reset') msg.textContent='비밀번호를 설정할 수 없는 닉네임입니다. 로그인으로 돌아가 다시 시도해 주세요.';
-    else if(r.status===403&&authMode==='signup') msg.textContent='네이버로만 가입할 수 있습니다. 화면을 새로고침한 뒤 다시 시도해 주세요.';
     else if(r.status===403) msg.textContent='가입한 전화번호와 다릅니다.';
     else if(r.status===409) msg.textContent='이미 사용 중인 닉네임입니다.';
     else if(r.status===429) msg.textContent='여러 번 실패했습니다. 5분 뒤 다시 시도해 주세요.';
-    else if(r.status===401) msg.textContent='닉네임 또는 비밀번호가 맞지 않습니다.'+(naver.enabled?' 네이버로 가입했다면 네이버로 로그인해 주세요.':'');
-    else if(r.status===410){ naver.nickname=null; setAuthMode('login'); msg.textContent='네이버 로그인 시간이 지났습니다. 다시 시도해 주세요.'; }
+    else if(r.status===401) msg.textContent='닉네임 또는 비밀번호가 맞지 않습니다.';
     else if(!r.ok) msg.textContent='입력 내용을 확인해 주세요.';
-    else{ me=await r.json(); document.getElementById('authPw').value=''; document.getElementById('authPw2').value=''; if(naver.nickname!==null&&authMode==='login'&&!me.naver) await linkNaver(); naver.nickname=null; showSetup(); }
+    else{ me=await r.json(); document.getElementById('authPw').value=''; document.getElementById('authPw2').value=''; showSetup(); }
   }catch(err){ msg.textContent='서버에 연결하지 못했습니다.'; }
   btn.disabled=false;
 });
@@ -1499,8 +1426,7 @@ async function logout(){
 }
 
 function openWithdraw(){
-  const pw=document.getElementById('withdrawPw');
-  pw.value=''; pw.required=me.hasPassword; pw.style.display=me.hasPassword?'':'none'; // 네이버로만 로그인하는 회원은 비밀번호가 없다
+  document.getElementById('withdrawPw').value='';
   document.getElementById('withdrawMsg').textContent='';
   document.getElementById('withdrawModal').classList.add('show');
   document.getElementById('withdrawPw').focus();
@@ -1629,13 +1555,7 @@ window.addEventListener('load',async()=>{
   try{
     const r=await fetch('/api/me');
     if(r.ok) me=await r.json();
-    const n=await fetch('/api/naver');
-    if(n.ok) naver=await n.json();
   }catch(e){}
-  const returned=new URLSearchParams(location.search).get('naver')==='new';
-  if(!returned) naver.nickname=null; // 가입하지 않고 나간 네이버 로그인은 이어 가지 않는다
-  setAuthMode('login');
-  await finishNaver();
   showSetup();
 });
 window.addEventListener('beforeunload',()=>{ if(pollInterval) clearInterval(pollInterval); });
